@@ -1,0 +1,36 @@
+# 技術架構
+
+標示為「官方文件」的段落描述 API、規範或廠商手冊。標示為「工程推論」的段落描述本專案的設計、取捨及需驗證的行為。實體觀測寫入相容性矩陣，目前各項均待測。
+
+## 音訊生命週期
+
+**官方文件。** Android 12 提供 `AudioManager.setCommunicationDevice` 和通訊裝置清單。選擇通訊輸出後，Android 同時選擇相符的輸入。應使用通訊裝置 API 取得 BLE 耳機路由。Android 14 起，麥克風前景服務須宣告服務類型及權限，使用中的錄音權限會影響從背景啟動服務的能力。[AudioManager](https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)) · [BLE Audio 通話指南](https://developer.android.com/develop/connectivity/bluetooth/ble-audio/audio-manager) · [Foreground Service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)
+
+**工程推論。** `IntercomService` 由可見 Activity 啟動，集中管理通話模式、Audio Focus、通知與部分喚醒鎖。優先順序為 LE Audio、HFP/SCO、有線耳機、聽筒、喇叭。藍牙耳機移除時重新選擇路由。系統收回通話焦點會結束工作階段。終止服務會釋放錄音、播放、PeerConnection、網路與喚醒鎖。手機廠商的省電策略和競爭的電話音訊必須實測。
+
+- 音訊探針使用 `VOICE_COMMUNICATION` 錄音及合成測試音播放，回報 `AudioRecord`、`AudioTrack` 所見路由和取樣計數。擷取的麥克風音訊僅在記憶體內計算 RMS。
+- 正式通話由 WebRTC 的 Android ADM 擷取及播放。系統提供且 ADM 可使用時請求平台 AEC 與 NS，WebRTC 啟用通訊音訊處理及 AGC；畫面顯示 WebRTC 回報的實際處理模式。作用效果取決於手機、耳機及韌體，須做近端回聲和風噪實測。
+- 每台手機只有一條本地語音軌，供最多三個 `SEND_RECV` 連線使用。收到的音域由 WebRTC 播放及混音，傳送端只接本地麥克風。每個房間成員一個 PeerConnection，避免由 App 重複播放同來源。RTP/SRTP 的序列與接收處理由 WebRTC 負責。屬於實體的聲學回授仍需 AEC 與放置條件控制。[WebRTC 官網](https://webrtc.org/getting-started/peer-connections) · [Android WebRTC 套件](https://github.com/webrtc-sdk/android) · [RFC 7874](https://www.rfc-editor.org/rfc/rfc7874)
+
+## Transport Interface 與通訊路徑
+
+`Transport` 定義承載的訊號連線、訊息和關閉事件。已實作的手機網路皆透過同一 WebRTC 引擎建立語音。耳機端點是 Android 音訊 I/O；原生耳機對講若能成立，須另驗證其音訊接口和群組互通能力後才可成為可選承載。
+
+| 通訊管道 | 官方文件 | 工程推論與目前實作 |
+| --- | --- | --- |
+| Internet | ICE 收集候選端點並建立連線。TURN 提供 NAT 無法直接穿透時的中繼。 | 提供 WSS 訊號中繼與 STUN／TURN 輸入。四人全網狀有六條雙向連線，且各手機上傳至最多三名同伴。量測行動網路下的功耗及品質後再評估 SFU。 [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445) · [RFC 8656](https://www.rfc-editor.org/rfc/rfc8656) |
+| Wi-Fi Direct | 公開 API 支援裝置搜尋、群組建立與 Java sockets。 | 主機建立群組及手機內訊號中繼；加入者以系統配對結果提供的群組位址連線。需驗證網路介面及 Native ICE 候選端點可見性。 [Android Wi-Fi Direct](https://developer.android.com/develop/connectivity/wifi/wifi-direct) |
+| Local-only Hotspot | Android 可保留由 App 啟動的本地熱點。熱點客戶端需加入本地 Wi-Fi。 | 客戶端由系統 Wi-Fi 設定加入，以閘道 IPv4 連線。可識別 Wi-Fi 路由時，訊號 socket 使用該 `Network.socketFactory`。P2P 介面若未以 `Network` 公開，由 OS 路由處理。離線 PeerConnection 省略網際網路 ICE 伺服器，trickle ICE 限私有 IPv4 host 候選。 [Local-only Hotspot](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot) · [Network](https://developer.android.com/reference/android/net/Network) |
+| Wi-Fi Aware | 裝置功能、目前可用狀態、附加、探索與資料連線是不同階段。可用性可能受其他 Wi-Fi 模式影響。 | 目前探針辨識能力、嘗試附加並快照可見網路。兩端 publish/subscribe、以 `WifiAwareNetworkSpecifier` 建鏈、個別 socket 綁網與媒體路徑仍須驗證。網路快照只說明 Android 可見狀態。 [Wi-Fi Aware](https://developer.android.com/develop/connectivity/wifi/wifi-aware) |
+| 原生耳機對講 | Android 的 `BluetoothHeadset` 公開介面是 HSP／HFP 的代理。GATT 提供服務及特徵值，RFCOMM 需雙端支援對應服務。Sena 以 HFP 相容性說明 Universal Intercom 配對。 | 對講本身的控制、群組編組、原生對講收音／下行和與手機通話混音，均視型號及廠商接口而定。保留能力種類，正式通話使用 Android 支援的耳機通話路由。 [Android Bluetooth Profiles](https://developer.android.com/develop/connectivity/bluetooth/profiles) · [Android GATT](https://developer.android.com/develop/connectivity/bluetooth/ble/connect-gatt-server) · [Android RFCOMM](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices) · [Sena](https://community.sena.com/hc/en-us/articles/33939972570132-Universal-Intercom) · [Cardo](https://cardosystems.com/pages/support/spirit) |
+| 手機多跳 Mesh | Babel 規範描述具迴圈防護的動態路由機制。Android `Network` 公開介面提供應用程式 socket 綁定。 | 先用三支已持有的手機驗證中間節點能同時維持兩段鏈路，再評估使用者空間的路由通告與轉送。測試應包括訊息 TTL、來源與序列去重、路由逾時與震盪、漫遊、節點失聯和群組金鑰輪替。保留為研究路徑。 [RFC 8966](https://www.rfc-editor.org/rfc/rfc8966) · [Network](https://developer.android.com/reference/android/net/Network) |
+
+## 房間、加密與故障轉移
+
+**官方文件。** WebRTC 使用 DTLS-SRTP 保護語音傳輸。透過受驗證的訊號將對端金鑰指紋交給 WebRTC 可提供身分綁定。[RFC 8827](https://www.rfc-editor.org/rfc/rfc8827)
+
+**工程推論。** 房間邀請碼含一個隨機識別碼與一個 256-bit 共享金鑰。訊號中繼能看到房間 ID、臨時成員 ID、訊息大小及進出事件。SDP、ICE、已驗證的成員握手與路徑切換命令由 AES-GCM 保護，包含房間、發件人、收件人的驗證資料。每則訊息使用獨立隨機 nonce，通話期間以有界快取過濾重播。共享金鑰可證明成員持有邀請碼；持碼者具有同等信任權限。訊號中繼仍能拒絕服務或干擾加入和離開事件。區域訊號允許私有 IPv4 的 `ws://`；網際網路入口要求 `wss://`。語音走獨立的 DTLS-SRTP，TURN 只轉送 WebRTC 封包。
+
+每名成員用臨時 ID 排序決定 offer 發送者，並等待 SDP 設定成功才加入候選端點。網路或媒體失敗會釋放舊連線，以 750 ms 至 12 s 的有界退避加隨機延遲重連。在可用的備援模式中，房間成員預先設定相同 WSS 端點。群組中 ID 最小的參與者連續三個品質視窗觀測到 RTT 大於 400 ms、Jitter 大於 80 ms，或遺失率大於 12% 時，會送出已驗證的切換通知。這些值是工程初始設定。切換會重建連線並造成短暫中斷。通知能否送達取決於原路徑，備援要求各成員的網際網路仍可連線。
+
+Wi-Fi 熱點和 Direct 的網路建立需要 Android 管理，並受無線晶片並行能力限制。兩者提供各自的加入流程。沒有可用的備援端點時，訊號及媒體會嘗試重連；系統撤銷本地 Wi-Fi 群組時提示重新建立。現階段觀察多網路並行，未做以 RTT 預測騎乘移動、無縫雙承載、離線路徑自動回切或協議聲學橋接。

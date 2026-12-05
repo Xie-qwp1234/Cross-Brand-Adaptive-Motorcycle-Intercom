@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+.idea/
+local.properties
+**/build/
+__pycache__/
+*.iml
+node_modules/

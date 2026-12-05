@@ -1,0 +1,13 @@
+run_id,evidence,test_utc8,phone_a_model,android_a,build_a,headset_a_model,firmware_a,route_a,phone_b_model,android_b,build_b,headset_b_model,firmware_b,route_b,participants,bearer,network_profile,source_to_ear_samples,p50_ms,p95_ms,max_ms,lockscreen_minutes,result,artifact_or_notes
+BT_HFP_A,待實測,,,,,,,,,,,,,,,PROBE,,,,,,,待填,現有任一支援 HFP 的耳機與 Android 12 手機
+BT_HFP_B,待實測,,,,,,,,,,,,,,,PROBE,,,,,,,待填,第二個品牌的耳機與 Android 13 或更新手機
+BT_LE,待實測,,,,,,,,,,,,,,,PROBE,,,,,,,待填,持有支援雙向 LE Audio 的手機與耳機時執行
+NET_2_DIRECT,待實測,,,,,,,,,,,,,,2,INTERNET,兩個獨立網路,,,,,,待填,驗證直連與雙向交談
+NET_2_TURN,待實測,,,,,,,,,,,,,,2,INTERNET,候選對使用 TURN,,,,,,待填,驗證中繼與網路切換
+NET_4_LOCK,待實測,,,,,,,,,,,,,,4,INTERNET,Wi-Fi 與行動網路,,,,,,待填,四人重疊交談與鎖屏 60 分鐘
+HOTSPOT_2,待實測,,,,,,,,,,,,,,2,HOTSPOT,無網際網路,,,,,,待填,熱點擁有者與加入者雙向
+DIRECT_2,待實測,,,,,,,,,,,,,,2,WIFI_DIRECT,無網際網路,,,,,,待填,群組主機與加入者雙向
+LOCAL_4_LOCK,待實測,,,,,,,,,,,,,,4,HOTSPOT 或 WIFI_DIRECT,無網際網路,,,,,,待填,四人重疊交談與鎖屏 60 分鐘
+AWARE_CONCURRENCY,待實測,,,,,,,,,,,,,,2,WIFI_AWARE,同時觀察 Wi-Fi 與行動網路,,,,,,待填,附加狀態和資料路徑驗證分開記錄
+NATIVE_MIXING,待實測,,,,,,,,,,,,,,2,NATIVE_HEADSET,耳機原生對講及手機通話,,,,,,待填,按品牌型號及韌體記錄是否互斥或發生本地混音
+FAILOVER_4,待實測,,,,,,,,,,,,,,4,LOCAL_TO_INTERNET,所有參與者預先設定相同網路備援,,,,,,待填,分別測本地降級和群組切換是否一致
