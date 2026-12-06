@@ -4,7 +4,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class SessionMode { PROBE, INTERNET, LOCAL_JOIN, HOTSPOT_HOST, DIRECT_HOST, DIRECT_JOIN }
+enum class SessionMode {
+    RIDE_HOST, RIDE_JOIN, PROBE, INTERNET, LOCAL_JOIN, HOTSPOT_HOST, DIRECT_HOST, DIRECT_JOIN;
+
+    val rideRoom: Boolean get() = this == RIDE_HOST || this == RIDE_JOIN
+}
 
 data class PeerQuality(
     val id: String,
@@ -32,6 +36,7 @@ data class IntercomState(
     val peers: List<PeerQuality> = emptyList(),
     val localDetails: String? = null,
     val directDevices: List<DirectDevice> = emptyList(),
+    val rideInternetAvailable: Boolean = false,
     val invitation: String? = null,
     val localPeerId: String? = null,
     val localPeerCount: Int = 0,

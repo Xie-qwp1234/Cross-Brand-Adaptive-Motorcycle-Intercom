@@ -28,16 +28,30 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
+
+internal interface RideDataRoom {
+    val host: Boolean
+    val riderId: String
+    fun ready(id: String, riderId: String): Boolean
+    fun packet(id: String, bytes: ByteArray)
+    fun removed(id: String)
+    fun status(message: String)
+}
 
 internal class WebRtcCall(
     private val context: Context,
     private val scope: CoroutineScope,
     private val config: CallConfig,
     private val onFailure: (String) -> Unit,
+    private val rideData: RideDataRoom? = null,
 ) : AutoCloseable {
     private class Peer(val connection: PeerConnection, val offerer: Boolean) {
+        var dataRiderId: String? = null
+        var dataChannel: DataChannel? = null
+        var dataReady = false
         var remoteDescriptionSet = false
         var remoteDescriptionPending = false
         val pendingIce = ArrayDeque<IceCandidate>()
@@ -73,6 +87,18 @@ internal class WebRtcCall(
     fun start() {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context)
             .createInitializationOptions())
+        if (rideData == null) setupAudio()
+        else factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        connect(0)
+        monitor = scope.launch {
+            while (isActive) {
+                delay(2_000)
+                poll()
+            }
+        }
+    }
+
+    private fun setupAudio() {
         val hardwareAec = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
         val hardwareNs = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
         val module = JavaAudioDeviceModule.builder(context)
@@ -105,13 +131,6 @@ internal class WebRtcCall(
         track = rtc.createAudioTrack("microphone", audioSource)
         SessionStatus.update { it.copy(effects = "AEC ${if (hardwareAec) "Android" else "WebRTC"} · " +
             "NS ${if (hardwareNs) "Android" else "WebRTC"} · AGC WebRTC（已設定）") }
-        connect(0)
-        monitor = scope.launch {
-            while (isActive) {
-                delay(2_000)
-                poll()
-            }
-        }
     }
 
     private fun audioError(reason: String) {
@@ -135,14 +154,15 @@ internal class WebRtcCall(
         val endpoint = config.endpoints[index]
         val active = WebSocketTransport(endpoint, signalingClient(context, endpoint, client))
         transport = active
-        SessionStatus.update { it.copy(message = "連線中", localPeerId = self,
+        if (rideData == null) SessionStatus.update { it.copy(message = "連線中", localPeerId = self,
             signalingPath = active.endpoint.kind.name) }
+        else rideData.status("網路訊號連線中")
         active.connect { event ->
             scope.launch {
                 if (transport !== active || closed) return@launch
                 when (event) {
                     TransportEvent.Open -> if (!active.send(JSONObject().put("type", "join").put("id", self)
-                            .put("room", config.invitation.room).toString())) retry("無法加入房間")
+                            .put("room", if (rideData == null) config.invitation.room else config.invitation.rideSignalingRoom()).toString())) retry("無法加入房間")
                     is TransportEvent.Message -> receive(event.text)
                     is TransportEvent.Closed -> retry(event.reason)
                 }
@@ -163,7 +183,8 @@ internal class WebRtcCall(
         failures = (failures + 1).coerceAtMost(1_000_000)
         val (offset, waitMillis) = retryStep(failures, config.endpoints.size)
         val next = (firstEndpoint + offset) % config.endpoints.size
-        SessionStatus.update { it.copy(message = "$reason。重新連線中") }
+        if (rideData == null) SessionStatus.update { it.copy(message = "$reason。重新連線中") }
+        else rideData.status("$reason。網路路徑重連中")
         reconnect = scope.launch {
             delay(waitMillis + Random.nextLong(251))
             connect(next)
@@ -177,12 +198,13 @@ internal class WebRtcCall(
             "joined" -> if (joinedAt == null) {
                 deadline?.cancel()
                 joinedAt = SystemClock.elapsedRealtime()
-                SessionStatus.update { it.copy(message = "已加入房間，等待通話對象") }
-                send("*", "hello")
+                if (rideData == null) SessionStatus.update { it.copy(message = "已加入房間，等待通話對象") }
+                else rideData.status("網路訊號已連線")
+                hello("*")
             }
             "error" -> if (wire.optString("code") == "room_full") retry("房間已達四人上限")
             "left" -> {
-                peers.remove(wire.optString("id"))?.connection?.dispose()
+                removePeer(wire.optString("id"))
                 publish()
             }
             "signal" -> {
@@ -194,17 +216,37 @@ internal class WebRtcCall(
                 if (frame.recipient == "*" && kind !in listOf("hello", "switch")) return
                 when (kind) {
                     "hello" -> {
-                        if (peerId in peers || peers.size >= MAX_PARTICIPANTS - 1) return
+                        val data = rideData
+                        val rider = payload.optString("rider")
+                        if (data != null && (payload.optString("role") != (if (data.host) "guest" else "host") ||
+                            !idPattern.matches(rider) || rider == data.riderId)) return
+                        val limit = if (data?.host == false) 1 else MAX_PARTICIPANTS - 1
+                        if (peerId in peers || peers.size >= limit) return
                         val peer = createPeer(peerId) ?: return
                         peers[peerId] = peer
-                        send(peerId, "hello")
-                        if (peer.offerer) describe(peerId, peer, offer = true)
+                        if (data != null) peer.dataRiderId = rider
+                        hello(peerId)
+                        if (peer.offerer) {
+                            if (data != null) {
+                                val channel = peer.connection.createDataChannel("ride-voice/1", DataChannel.Init().apply {
+                                    ordered = false
+                                    maxRetransmits = 0
+                                })
+                                if (channel == null) {
+                                    removePeer(peerId)
+                                    data.status("WebRTC 語音資料通道無法建立")
+                                    return
+                                }
+                                attachDataChannel(peerId, channel)
+                            }
+                            describe(peerId, peer, offer = true)
+                        }
                         publish()
                     }
                     "offer", "answer" -> peers[peerId]?.let { acceptDescription(peerId, it, kind, payload) }
                     "ice" -> peers[peerId]?.let { acceptIce(it, payload) }
                     "switch" -> {
-                        if (peerId in peers && peerId < self && peerId == (peers.keys + self).minOrNull())
+                        if (rideData == null && peerId in peers && peerId < self && peerId == (peers.keys + self).minOrNull())
                             switchToInternet()
                     }
                 }
@@ -214,7 +256,6 @@ internal class WebRtcCall(
 
     private fun createPeer(id: String): Peer? {
         val rtc = factory ?: return null
-        val microphone = track ?: return null
         val endpoint = transport?.endpoint ?: return null
         val pcConfig = PeerConnection.RTCConfiguration(if (endpoint.local) emptyList() else config.iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -228,7 +269,12 @@ internal class WebRtcCall(
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
             override fun onAddStream(stream: MediaStream) = Unit
             override fun onRemoveStream(stream: MediaStream) = Unit
-            override fun onDataChannel(channel: DataChannel) { channel.dispose() }
+            override fun onDataChannel(channel: DataChannel) {
+                scope.launch {
+                    if (!closed && generation == self && rideData?.host == false) attachDataChannel(id, channel)
+                    else channel.dispose()
+                }
+            }
             override fun onRenegotiationNeeded() = Unit
 
             override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
@@ -253,6 +299,8 @@ internal class WebRtcCall(
                 }
             }
         }) ?: return null
+        rideData?.let { return Peer(pc, offerer = it.host) }
+        val microphone = checkNotNull(track)
         val transceiver = pc.addTransceiver(microphone,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("voice")))
         val opus = rtc.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO).codecs
@@ -279,10 +327,10 @@ internal class WebRtcCall(
         if (peer.remoteDescriptionSet || peer.remoteDescriptionPending || (kind == "offer") == peer.offerer) return
         val sdp = payload.optString("sdp")
         if (sdp.length !in 1..18_000) return
-        // The app accepts a single audio transceiver per authenticated member.
-        val media = sdp.lineSequence().filter { it.startsWith("m=") }.toList()
-        if (media.size != 1 || !media.single().startsWith("m=audio ") ||
-            !media.single().contains("UDP/TLS/RTP/SAVPF ")) return
+        val media = sdp.lineSequence().filter { it.startsWith("m=") }.toList().singleOrNull() ?: return
+        if (rideData == null) {
+            if (!media.startsWith("m=audio ") || !media.contains("UDP/TLS/RTP/SAVPF ")) return
+        } else if (!media.startsWith("m=application ") || !media.contains("UDP/DTLS/SCTP ")) return
         val type = if (kind == "offer") SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
         peer.remoteDescriptionPending = true
         peer.connection.setRemoteDescription(sdpObserver(id, peer, onSet = {
@@ -322,6 +370,64 @@ internal class WebRtcCall(
         override fun onSetFailure(error: String) = onCreateFailure(error)
     }
 
+    private fun hello(to: String) {
+        val body = JSONObject()
+        rideData?.let { body.put("role", if (it.host) "host" else "guest").put("rider", it.riderId) }
+        send(to, "hello", body)
+    }
+
+    private fun attachDataChannel(id: String, channel: DataChannel) {
+        val peer = peers[id]
+        if (peer == null || peer.dataChannel != null || channel.label() != "ride-voice/1") {
+            channel.dispose()
+            return
+        }
+        peer.dataChannel = channel
+        fun updateState() {
+            if (peers[id] !== peer || peer.dataChannel !== channel) return
+            when (channel.state()) {
+                DataChannel.State.OPEN -> if (!peer.dataReady) {
+                    peer.dataReady = peer.dataRiderId?.let { rideData?.ready(id, it) } == true
+                    if (!peer.dataReady) removePeer(id)
+                }
+                DataChannel.State.CLOSING, DataChannel.State.CLOSED -> removePeer(id)
+                else -> Unit
+            }
+        }
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+            override fun onStateChange() { scope.launch { updateState() } }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (!buffer.binary || buffer.data.remaining() != RIDE_PACKET_BYTES) return
+                val bytes = ByteArray(RIDE_PACKET_BYTES).also { buffer.data.get(it) }
+                scope.launch {
+                    if (peers[id] === peer && peer.dataReady) rideData?.packet(id, bytes)
+                }
+            }
+        })
+        updateState()
+    }
+
+    fun sendRidePacket(id: String, bytes: ByteArray) {
+        val peer = peers[id] ?: return
+        val channel = peer.dataChannel ?: return
+        if (peer.dataReady && channel.state() == DataChannel.State.OPEN &&
+            channel.bufferedAmount() < 2L * RIDE_PACKET_BYTES) {
+            channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+        }
+    }
+
+    private fun removePeer(id: String) {
+        val peer = peers.remove(id) ?: return
+        peer.dataChannel?.let {
+            it.unregisterObserver()
+            it.close()
+            it.dispose()
+        }
+        peer.connection.dispose()
+        if (peer.dataReady) rideData?.removed(id)
+    }
+
     private fun send(to: String, kind: String, body: JSONObject = JSONObject()) {
         val active = transport ?: return
         val wire = cipher.seal(self, to, body.put("kind", kind)).json().toString()
@@ -331,6 +437,16 @@ internal class WebRtcCall(
     private fun poll() {
         if (joinedAt == null) return
         val now = SystemClock.elapsedRealtime()
+        val data = rideData
+        if (data != null) {
+            val stale = peers.filterValues { peer ->
+                peer.disconnectedAt?.let { now - it > 8_000 } == true ||
+                    (!peer.dataReady && now - peer.createdAt > 24_000)
+            }.keys.toList()
+            stale.forEach(::removePeer)
+            if (!data.host && peers.isEmpty()) hello("*")
+            return
+        }
         if (peers.values.any { peer ->
                 peer.disconnectedAt?.let { now - it > 8_000 } == true ||
                     (peer.state in listOf(PeerConnection.PeerConnectionState.NEW,
@@ -416,6 +532,7 @@ internal class WebRtcCall(
     }
 
     private fun publish() {
+        if (rideData != null) return
         val quality = peers.map { (id, peer) ->
             if (peer.state == PeerConnection.PeerConnectionState.CONNECTED) {
                 peer.quality ?: PeerQuality(id, peer.state.name)
@@ -439,9 +556,8 @@ internal class WebRtcCall(
         joinedAt = null
         transport?.close()
         transport = null
-        peers.values.forEach { it.connection.dispose() }
-        peers.clear()
-        SessionStatus.update { it.copy(peers = emptyList(), localPeerCount = 0, microphone = "—") }
+        peers.keys.toList().forEach(::removePeer)
+        if (rideData == null) SessionStatus.update { it.copy(peers = emptyList(), localPeerCount = 0, microphone = "—") }
     }
 
     override fun close() {

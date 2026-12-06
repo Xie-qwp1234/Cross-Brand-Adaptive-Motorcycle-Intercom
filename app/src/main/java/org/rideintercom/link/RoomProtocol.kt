@@ -2,6 +2,8 @@ package org.rideintercom.link
 
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.security.MessageDigest
+import javax.crypto.Mac
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -22,6 +24,17 @@ internal fun newId(): String = encoder.encodeToString(randomBytes(16))
 internal class Invitation private constructor(val room: String, private val secret: String) {
     fun code(): String = "$room.$secret"
     fun cipher(): RoomCipher = RoomCipher(room, decoder.decode(secret))
+
+    fun rideSignalingRoom(): String = encoder.encodeToString(
+        MessageDigest.getInstance("SHA-256").digest("ride-data/1|$room".toByteArray()).copyOf(16),
+    )
+
+    fun bluetoothKey(from: String, to: String): SecretKeySpec {
+        val bytes = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(decoder.decode(secret), "HmacSHA256"))
+        }.doFinal("ride-rfcomm/1|$room|$from|$to".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(bytes, "AES")
+    }
 
     companion object {
         fun create() = Invitation(newId(), encoder.encodeToString(randomBytes(32)))

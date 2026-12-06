@@ -24,6 +24,7 @@ import org.rideintercom.audio.AudioProbe
 import org.rideintercom.audio.CommunicationAudio
 import org.rideintercom.link.CallConfig
 import org.rideintercom.link.Endpoint
+import org.rideintercom.link.HybridRideSession
 import org.rideintercom.link.Invitation
 import org.rideintercom.link.LocalRelay
 import org.rideintercom.link.LocalWifi
@@ -36,6 +37,7 @@ class IntercomService : Service() {
     private var audio: CommunicationAudio? = null
     private var probe: AudioProbe? = null
     private var call: WebRtcCall? = null
+    private var ride: HybridRideSession? = null
     private var wifi: LocalWifi? = null
     private var relay: LocalRelay? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -49,13 +51,17 @@ class IntercomService : Service() {
             STOP -> stopSession("通話已結束")
             TONE -> probe?.tone()
             MUTE -> if (!stopping) {
-                call?.let {
+                if (call != null || ride != null) {
                     val muted = !SessionStatus.state.value.muted
-                    it.mute(muted)
+                    call?.mute(muted)
+                    ride?.muted = muted
                     SessionStatus.update { state -> state.copy(muted = muted) }
                 }
             }
-            DIRECT_PEER -> if (!stopping) intent.getStringExtra("address")?.let { wifi?.selectDirectPeer(it) }
+            DIRECT_PEER -> if (!stopping) intent.getStringExtra("address")?.let { address ->
+                if (ride != null) ride?.selectBluetooth(address) else wifi?.selectDirectPeer(address)
+            }
+            RIDE_INTERNET -> if (!stopping) ride?.selectInternet()
             START -> if (!SessionStatus.state.value.active && !stopping) begin(intent)
         }
         return START_NOT_STICKY
@@ -68,7 +74,12 @@ class IntercomService : Service() {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 "請授予麥克風權限"
             }
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (mode.rideRoom && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+            startForeground(NOTIFICATION_ID, notification(), type)
             SessionStatus.set(IntercomState(active = true, mode = mode, message = "正在準備"))
             val power = getSystemService(PowerManager::class.java)
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RideIntercom:voice").apply {
@@ -105,6 +116,12 @@ class IntercomService : Service() {
             intent.getStringExtra("turn").orEmpty().trim(), intent.getStringExtra("turnUser").orEmpty(),
             intent.getStringExtra("turnPassword").orEmpty())
         SessionStatus.update { it.copy(invitation = invite.code()) }
+        if (mode.rideRoom) {
+            val network = internet?.let { CallConfig(invite, listOf(it), iceServers) }
+            ride = HybridRideSession(this, scope, invite, mode == SessionMode.RIDE_HOST, network, ::stopSession)
+            ride?.start()
+            return
+        }
         val local = try {
             prepareLocal(intent, mode)
         } catch (e: Exception) {
@@ -161,6 +178,7 @@ class IntercomService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        runCatching { ride?.close() }
         scope.cancel()
         runCatching { probe?.close() }
         runCatching { call?.close() }
@@ -195,6 +213,7 @@ class IntercomService : Service() {
         const val TONE = "org.rideintercom.TONE"
         const val MUTE = "org.rideintercom.MUTE"
         const val DIRECT_PEER = "org.rideintercom.DIRECT_PEER"
+        const val RIDE_INTERNET = "org.rideintercom.RIDE_INTERNET"
         private const val CHANNEL = "intercom_call"
         private const val NOTIFICATION_ID = 41
     }

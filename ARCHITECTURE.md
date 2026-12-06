@@ -2,6 +2,18 @@
 
 標示為「官方文件」的段落描述 API、規範或廠商手冊。標示為「工程推論」的段落描述本專案的設計、取捨及需驗證的行為。實體觀測寫入相容性矩陣，目前各項均待測。
 
+## 騎行房間的藍牙與網路承載
+
+**官方文件。** Android 公開 API 支援已配對裝置以安全 RFCOMM socket 建立雙向資料連線。WebRTC Data Channel 可用 SCTP／DTLS 承載應用資料，並支援無序及限制重傳的設定。[Android Bluetooth](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices) · [RFC 8831](https://www.rfc-editor.org/rfc/rfc8831)
+
+**工程設計。** 將耳機與手機的通話音訊當作輸入／輸出，另一條手機間的 RFCOMM 鏈路承載主機與近端騎士之間的真正語音封包。遠端騎士和主機之間使用 WebRTC Data Channel、ICE 和選配的 STUN／TURN，訊號透過 WSS。每個封包包含 20 ms、16 kHz 單聲道 Opus 及序號，使用 Concentus 的 VoIP 編碼，目標編碼率 20 kbps。RFCOMM 是有序串流，App 的待送與待播佇列有限。WebRTC 使用無序、無應用層重傳的 Data Channel，傳送積壓時略過舊的語音。[Concentus](https://central.sonatype.com/artifact/io.github.jaredmdobson/concentus/1.0.2)
+
+主機將自己的麥克風與各其他騎士分別混音給每位收聽者，排除該收聽者自己的音訊。每個目的端各自維護 Opus 編碼器與序列。所有路徑共用相同房間邀請碼。RFCOMM 兩端以新產生的識別碼驗證持有該金鑰，並以獨立的方向性 AES-GCM 金鑰加密語音。網路 SDP、ICE 與身分由房間金鑰保護，語音由 Data Channel 的 DTLS 保護。使用房間金鑰的成員屬同一信任域，主機可解碼並混音。騎行房間有獨立訊號名稱空間。
+
+用通話期間的騎士 ID 對應備援鏈路。加入者在選擇已配對主機之後先嘗試 Bluetooth，連線逾時或中斷後以網路加入；恢復時由主機在收到新的 Bluetooth 語音封包後切換有效路徑。主機每位騎士只選一條媒體路徑，已建立的網路連線可維持待命。可看到各路徑的實際參與者與序號遺失指標。藍牙是否可連與封包是否新鮮是此階段的切換依據。騎行房間由單一主機轉送，目前無多跳自組網、主機換手或原廠對講網路橋接。
+
+**待實測。** Bluetooth Classic 資料與 HFP／LE Audio 同時工作時的相容性、連線距離、真實延遲、射頻互擾、斷線復原與鎖屏續航均需實機紀錄。
+
 ## 音訊生命週期
 
 **官方文件。** Android 12 提供 `AudioManager.setCommunicationDevice` 和通訊裝置清單。選擇通訊輸出後，Android 同時選擇相符的輸入。應使用通訊裝置 API 取得 BLE 耳機路由。Android 14 起，麥克風前景服務須宣告服務類型及權限，使用中的錄音權限會影響從背景啟動服務的能力。[AudioManager](https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)) · [BLE Audio 通話指南](https://developer.android.com/develop/connectivity/bluetooth/ble-audio/audio-manager) · [Foreground Service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)
@@ -9,10 +21,10 @@
 **工程推論。** `IntercomService` 由可見 Activity 啟動，集中管理通話模式、Audio Focus、通知與部分喚醒鎖。優先順序為 LE Audio、HFP/SCO、有線耳機、聽筒、喇叭。藍牙耳機移除時重新選擇路由。系統收回通話焦點會結束工作階段。終止服務會釋放錄音、播放、PeerConnection、網路與喚醒鎖。手機廠商的省電策略和競爭的電話音訊必須實測。
 
 - 音訊探針使用 `VOICE_COMMUNICATION` 錄音及合成測試音播放，回報 `AudioRecord`、`AudioTrack` 所見路由和取樣計數。擷取的麥克風音訊僅在記憶體內計算 RMS。
-- 正式通話由 WebRTC 的 Android ADM 擷取及播放。系統提供且 ADM 可使用時請求平台 AEC 與 NS，WebRTC 啟用通訊音訊處理及 AGC；畫面顯示 WebRTC 回報的實際處理模式。作用效果取決於手機、耳機及韌體，須做近端回聲和風噪實測。
+- 原有 WebRTC 音軌模式由 Android ADM 擷取及播放。系統提供且 ADM 可使用時請求平台 AEC 與 NS，WebRTC 啟用通訊音訊處理及 AGC；畫面顯示 WebRTC 回報的實際處理模式。作用效果取決於手機、耳機及韌體，須做近端回聲和風噪實測。
 - 每台手機只有一條本地語音軌，供最多三個 `SEND_RECV` 連線使用。收到的音域由 WebRTC 播放及混音，傳送端只接本地麥克風。每個房間成員一個 PeerConnection，避免由 App 重複播放同來源。RTP/SRTP 的序列與接收處理由 WebRTC 負責。屬於實體的聲學回授仍需 AEC 與放置條件控制。[WebRTC 官網](https://webrtc.org/getting-started/peer-connections) · [Android WebRTC 套件](https://github.com/webrtc-sdk/android) · [RFC 7874](https://www.rfc-editor.org/rfc/rfc7874)
 
-## Transport Interface 與通訊路徑
+## 其他通話模式的 Transport Interface 與通訊路徑
 
 `Transport` 定義承載的訊號連線、訊息和關閉事件。已實作的手機網路皆透過同一 WebRTC 引擎建立語音。耳機端點是 Android 音訊 I/O；原生耳機對講若能成立，須另驗證其音訊接口和群組互通能力後才可成為可選承載。
 
@@ -25,7 +37,7 @@
 | 原生耳機對講 | Android 的 `BluetoothHeadset` 公開介面是 HSP／HFP 的代理。GATT 提供服務及特徵值，RFCOMM 需雙端支援對應服務。Sena 以 HFP 相容性說明 Universal Intercom 配對。 | 對講本身的控制、群組編組、原生對講收音／下行和與手機通話混音，均視型號及廠商接口而定。保留能力種類，正式通話使用 Android 支援的耳機通話路由。 [Android Bluetooth Profiles](https://developer.android.com/develop/connectivity/bluetooth/profiles) · [Android GATT](https://developer.android.com/develop/connectivity/bluetooth/ble/connect-gatt-server) · [Android RFCOMM](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices) · [Sena](https://community.sena.com/hc/en-us/articles/33939972570132-Universal-Intercom) · [Cardo](https://cardosystems.com/pages/support/spirit) |
 | 手機多跳 Mesh | Babel 規範描述具迴圈防護的動態路由機制。Android `Network` 公開介面提供應用程式 socket 綁定。 | 先用三支已持有的手機驗證中間節點能同時維持兩段鏈路，再評估使用者空間的路由通告與轉送。測試應包括訊息 TTL、來源與序列去重、路由逾時與震盪、漫遊、節點失聯和群組金鑰輪替。保留為研究路徑。 [RFC 8966](https://www.rfc-editor.org/rfc/rfc8966) · [Network](https://developer.android.com/reference/android/net/Network) |
 
-## 房間、加密與故障轉移
+## 既有 Wi-Fi／WebRTC 音軌模式的房間、加密與故障轉移
 
 **官方文件。** WebRTC 使用 DTLS-SRTP 保護語音傳輸。透過受驗證的訊號將對端金鑰指紋交給 WebRTC 可提供身分綁定。[RFC 8827](https://www.rfc-editor.org/rfc/rfc8827)
 

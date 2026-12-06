@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Intercom() {
         val state by SessionStatus.state.collectAsStateWithLifecycle()
-        var mode by remember { mutableStateOf(SessionMode.PROBE) }
+        var mode by remember { mutableStateOf(SessionMode.RIDE_HOST) }
         var invite by remember { mutableStateOf("") }
         var internet by remember { mutableStateOf("") }
         var local by remember { mutableStateOf("") }
@@ -158,7 +158,13 @@ class MainActivity : ComponentActivity() {
                 }
                 for (device in state.directDevices) {
                     OutlinedButton(onClick = { control(IntercomService.DIRECT_PEER, device.address) }) {
-                        Text("連接 ${device.name} · ${device.address}")
+                        val medium = if (state.mode?.rideRoom == true) "藍牙連接" else "連接"
+                        Text("$medium ${device.name} · ${device.address}")
+                    }
+                }
+                if (state.rideInternetAvailable && state.localPeerCount == 0) {
+                    OutlinedButton(onClick = { control(IntercomService.RIDE_INTERNET) }) {
+                        Text("透過網路加入")
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -174,11 +180,17 @@ class MainActivity : ComponentActivity() {
             } else {
                 ModePicker(mode) { mode = it; error = null }
                 if (mode != SessionMode.PROBE) {
+                    if (mode.rideRoom) Text("附近騎士先將手機彼此配對。遠方騎士使用相同的網路訊號端點。")
                     Field(invite, { invite = it }, "房間邀請碼", secret = true)
-                    TextButton(onClick = { invite = Invitation.create().code() }) { Text("產生新邀請碼") }
+                    if (mode != SessionMode.RIDE_JOIN) {
+                        TextButton(onClick = { invite = Invitation.create().code() }) { Text("產生新邀請碼") }
+                    }
                     if (mode == SessionMode.LOCAL_JOIN) Field(local, { local = it }, "離線訊號端點 ws://IP:8765")
-                    Field(internet, { internet = it }, if (mode == SessionMode.INTERNET) "訊號伺服器 wss://"
-                        else "備援訊號伺服器 wss://（選填）")
+                    Field(internet, { internet = it }, when {
+                        mode.rideRoom -> "遠距訊號伺服器 wss://（選填）"
+                        mode == SessionMode.INTERNET -> "訊號伺服器 wss://"
+                        else -> "備援訊號伺服器 wss://（選填）"
+                    })
                     if (mode == SessionMode.INTERNET || internet.isNotBlank()) {
                         TextButton(onClick = { showIce = !showIce }) {
                             Text(if (showIce) "收合 STUN / TURN" else "設定 STUN / TURN")
@@ -259,6 +271,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ModePicker(mode: SessionMode, select: (SessionMode) -> Unit) {
     val modes = mapOf(
+        SessionMode.RIDE_HOST to "建立騎行房間 · 藍牙／網路",
+        SessionMode.RIDE_JOIN to "加入騎行房間 · 藍牙優先",
         SessionMode.PROBE to "耳機音訊驗證",
         SessionMode.INTERNET to "網際網路通話",
         SessionMode.LOCAL_JOIN to "加入離線房間",
@@ -292,7 +306,7 @@ private fun Field(value: String, change: (String) -> Unit, label: String, secret
 private fun CallDetails(state: IntercomState) {
     Text("通話路由  ${state.route}")
     Text("麥克風  ${state.microphone}")
-    if (state.mode == SessionMode.PROBE) Text("實際輸出  ${state.speaker}")
+    if (state.mode == SessionMode.PROBE || state.mode?.rideRoom == true) Text("實際輸出  ${state.speaker}")
     Text(state.effects)
     if (state.muted) Text("麥克風已靜音")
     state.microphoneLevel?.let { level ->
@@ -303,11 +317,13 @@ private fun CallDetails(state: IntercomState) {
     state.signalingPath?.let { path ->
         val label = when (path) {
             "INTERNET" -> "網際網路"
+            "BLUETOOTH" -> "藍牙直連"
+            "HYBRID" -> "藍牙＋網際網路"
             "WIFI_DIRECT" -> "Wi-Fi Direct"
             "HOTSPOT" -> "手機熱點"
             else -> "區域網路"
         }
-        Text("訊號路徑  $label")
+        Text("${if (state.mode?.rideRoom == true) "語音路徑" else "訊號路徑"}  $label")
     }
     state.peers.forEach {
         val connectionLabel = when (it.connection) {
