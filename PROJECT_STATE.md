@@ -1,6 +1,6 @@
 # 專案狀態
 
-更新日期為 2026-12-06（Asia/Taipei）。工作區起始時無有效 Git checkout，已建立本機 Repository。
+更新日期為 2026-12-06（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
 | 階段 | 現況 | 驗證狀態 |
 | --- | --- | --- |

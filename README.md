@@ -1,4 +1,6 @@
-# 騎行對講 · Ride Intercom
+# Cross-Brand-Adaptive-Motorcycle-Intercom
+
+**騎行對講 · Ride Intercom**
 
 Android 12+ 的跨品牌機車對講原型。每位參與者在自己的 Android 手機配對安全帽耳機。手機之間以 Opus 傳送全雙工語音，每房上限四台手機。
 
