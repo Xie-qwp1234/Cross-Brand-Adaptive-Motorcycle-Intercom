@@ -17,3 +17,6 @@ RIDE_MOVE_3,待實測,,,,,,,,,,,,,,3,BLUETOOTH↔INTERNET,主機與加入者可�
 RIDE_MESH_3,待實測,,,,,,,,,,,,,,3,BLUETOOTH_MESH,A 到 C 經 B；只啟用藍牙,,,,,,待填,雙向語音、兩跳延遲、兩鏈路與安全帽音訊並行
 RIDE_MESH_16,待實測,,,,,,,,,,,,,,16,BLUETOOTH_MESH,多條藍牙分支與最深四跳,,,,,,待填,滿房席位、主機負載、斷線重連及切換時間
 PEER_MESH_BRIDGE_5,待實測,,,,,,,,,,,,,,5,BLUETOOTH_MESH+INTERNET,僅遠端 A 與 B 或 D 上網,,,,,,待填,A 離開、藍牙群組繼續對講、遠端橋接換路與雙向延遲
+ISSUE2_HEADSETS,待實測,,,,,,,,,,,,,,2,BLUETOOTH+INTERNET,跨品牌耳機、鎖屏、藍牙中斷,,,,,,待填,待實測延遲、掉線、重播及佇列計數
+ISSUE2_OFFLINE_ONLINE,待實測,,,,,,,,,,,,,,2,BLUETOOTH+INTERNET,離線啟動後還原 WSS,,,,,,待填,待實測延遲、掉線、重播及佇列計數
+ISSUE2_RELAY_ROAD,待實測,,,,,,,,,,,,,,3,BLUETOOTH+INTERNET,三台中繼及遮蔽變化,,,,,,待填,待實測延遲、掉線、重播及佇列計數

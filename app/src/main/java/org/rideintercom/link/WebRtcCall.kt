@@ -54,7 +54,7 @@ internal class WebRtcCall(
     private class Peer(val connection: PeerConnection, val offerer: Boolean) {
         var dataRiderId: String? = null
         var dataChannel: DataChannel? = null
-        var dataReady = false
+        @Volatile var dataReady = false
         var remoteDescriptionSet = false
         var remoteDescriptionPending = false
         val pendingIce = ArrayDeque<IceCandidate>()
@@ -155,7 +155,8 @@ internal class WebRtcCall(
         weakWindows = 0
         lastEvaluatedAt = 0
         val endpoint = config.endpoints[index]
-        val active = WebSocketTransport(endpoint, signalingClient(context, endpoint, client))
+        val active = if (endpoint.local) LocalWebSocketTransport(endpoint) { localSignalingSocket(context, endpoint) }
+            else WebSocketTransport(endpoint, client)
         transport = active
         if (rideData == null) SessionStatus.update { it.copy(message = "連線中", localPeerId = self,
             signalingPath = active.endpoint.kind.name) }
@@ -410,11 +411,13 @@ internal class WebRtcCall(
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
             override fun onStateChange() { scope.launch { updateState() } }
             override fun onMessage(buffer: DataChannel.Buffer) {
-                val packetBytes = rideData?.packetBytes ?: return
-                if (!buffer.binary || buffer.data.remaining() != packetBytes) return
-                val bytes = ByteArray(packetBytes).also { buffer.data.get(it) }
-                scope.launch {
-                    if (peers[id] === peer && peer.dataReady) rideData?.packet(id, bytes)
+                val data = rideData ?: return
+                if (!buffer.binary || buffer.data.remaining() != data.packetBytes) return
+                val bytes = ByteArray(data.packetBytes).also { buffer.data.get(it) }
+                if (data.distributed) {
+                    if (peer.dataReady) data.packet(id, bytes)
+                } else scope.launch {
+                    if (peers[id] === peer && peer.dataReady) data.packet(id, bytes)
                 }
             }
         })
@@ -434,13 +437,15 @@ internal class WebRtcCall(
 
     private fun removePeer(id: String) {
         val peer = peers.remove(id) ?: return
+        val ready = peer.dataReady
+        peer.dataReady = false
         peer.dataChannel?.let {
             it.unregisterObserver()
             it.close()
             it.dispose()
         }
         peer.connection.dispose()
-        if (peer.dataReady) rideData?.removed(id)
+        if (ready) rideData?.removed(id)
     }
 
     private fun send(to: String, kind: String, body: JSONObject = JSONObject()) {

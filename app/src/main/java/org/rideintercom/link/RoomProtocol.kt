@@ -28,7 +28,7 @@ internal class Invitation private constructor(val room: String, private val secr
     fun cipher(): RoomCipher = RoomCipher(room, decoder.decode(secret))
 
     fun rideSignalingRoom(distributed: Boolean = false): String {
-        val scheme = if (distributed) "ride-peer/1" else "ride-data/1"
+        val scheme = if (distributed) "ride-peer/2" else "ride-data/1"
         return encoder.encodeToString(
             MessageDigest.getInstance("SHA-256").digest("$scheme|$room".toByteArray()).copyOf(16),
         )

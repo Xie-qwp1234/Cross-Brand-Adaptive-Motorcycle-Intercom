@@ -25,7 +25,13 @@ internal class LocalRelay(port: Int = RELAY_PORT) : WebSocketServer(
 
     @Synchronized
     override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-        if (clients.size >= 24) conn.close(1008, "server full") else clients.add(conn)
+        val local = conn.localSocketAddress?.address
+        val remote = conn.remoteSocketAddress?.address
+        when {
+            local == null || remote == null || !verifiedLocalRelayPeer(local, remote) -> conn.close(1008, "local links only")
+            clients.size >= 24 -> conn.close(1008, "server full")
+            else -> clients.add(conn)
+        }
     }
 
     @Synchronized

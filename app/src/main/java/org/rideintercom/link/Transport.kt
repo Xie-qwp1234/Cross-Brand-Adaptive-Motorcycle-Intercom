@@ -1,6 +1,11 @@
 package org.rideintercom.link
 
 import java.net.URI
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
+import org.java_websocket.client.WebSocketClient
+import org.java_websocket.drafts.Draft_6455
+import org.java_websocket.handshake.ServerHandshake
 
 enum class TransportKind { NATIVE_HEADSET, WIFI_DIRECT, HOTSPOT, LOCAL_LAN, WIFI_AWARE, INTERNET, EXPERIMENTAL_MESH }
 
@@ -9,7 +14,7 @@ data class Endpoint(val kind: TransportKind, val address: String) {
 
     init {
         val uri = URI(address)
-        require(uri.host != null && uri.userInfo == null && uri.fragment == null) { "訊號端點格式錯誤" }
+        require(uri.host != null && uri.userInfo == null && uri.fragment == null && (uri.port == -1 || uri.port in 1..65535)) { "訊號端點格式錯誤" }
         if (local) {
             val octets = uri.host.split('.').mapNotNull(String::toIntOrNull)
             val privateAddress = octets.size == 4 && octets.all { it in 0..255 } &&
@@ -46,6 +51,8 @@ internal class WebSocketTransport(
     override val endpoint: Endpoint,
     private val client: okhttp3.OkHttpClient,
 ) : Transport {
+    init { require(!endpoint.local) }
+
     private var socket: okhttp3.WebSocket? = null
 
     override fun connect(onEvent: (TransportEvent) -> Unit) {
@@ -72,6 +79,55 @@ internal class WebSocketTransport(
 
     override fun close() {
         socket?.cancel()
+        socket = null
+    }
+}
+
+/** Deliberate cleartext exception. The service supplies a direct-link-bound socket. */
+internal class LocalWebSocketTransport(
+    override val endpoint: Endpoint,
+    private val socketProvider: () -> Socket,
+) : Transport {
+    init { require(endpoint.local) }
+
+    private var socket: Socket? = null
+    private var client: WebSocketClient? = null
+    private val finished = AtomicBoolean()
+
+    override fun connect(onEvent: (TransportEvent) -> Unit) {
+        fun failed(message: String) {
+            if (finished.compareAndSet(false, true)) onEvent(TransportEvent.Closed(message))
+        }
+        try {
+            val route = socketProvider()
+            socket = route
+            val websocket = object : WebSocketClient(URI(endpoint.address), Draft_6455(emptyList(), MAX_WIRE_BYTES),
+                emptyMap(), 5_000) {
+                override fun onOpen(handshake: ServerHandshake) = onEvent(TransportEvent.Open)
+                override fun onMessage(message: String) = onEvent(TransportEvent.Message(message))
+                override fun onClose(code: Int, reason: String, remote: Boolean) = failed("離線訊號已關閉")
+                override fun onError(ex: Exception) = failed("離線訊號連線失敗")
+            }
+            client = websocket
+            websocket.setSocket(route)
+            websocket.connectionLostTimeout = 15
+            websocket.connect()
+        } catch (_: Exception) {
+            failed("離線訊號端點沒有可用的直連路由")
+            close()
+        }
+    }
+
+    override fun send(message: String): Boolean {
+        val active = client?.takeIf { it.isOpen } ?: return false
+        return runCatching { active.send(message) }.isSuccess
+    }
+
+    override fun close() {
+        finished.set(true)
+        runCatching { client?.close() }
+        runCatching { socket?.close() }
+        client = null
         socket = null
     }
 }

@@ -24,12 +24,14 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 private val rideServiceUuid = UUID.fromString("21e0c81b-a71d-4edf-96ba-ad91cb651666")
-private val peerMeshUuid = UUID.fromString("ba43e16e-f8d2-45c2-a47e-b4acdc0c1931")
+private val peerMeshUuid = UUID.fromString("66878543-a756-481c-a690-9932f21abea2")
 private const val TAG_BYTES = 16
 
 @SuppressLint("MissingPermission")
@@ -70,7 +72,13 @@ internal class BluetoothVoiceLink(
 ) : AutoCloseable {
     private data class QueuedVoice(val packet: ByteArray, val createdAt: Long = System.nanoTime())
 
-    private val packets = Channel<QueuedVoice>(if (distributed) 32 else 2, BufferOverflow.DROP_OLDEST)
+    val queueDrops = AtomicLong()
+    val lateDrops = AtomicLong()
+    val slowWrites = AtomicLong()
+    private val packets = Channel<QueuedVoice>(if (distributed) 16 else 2, BufferOverflow.DROP_OLDEST) {
+        queueDrops.incrementAndGet()
+    }
+    @Volatile private var writingSince = 0L
     private val packetBytes = if (distributed) PEER_MESH_PACKET_BYTES else RIDE_PACKET_BYTES
 
     private val controls = Channel<ByteArray>(Channel.CONFLATED)
@@ -78,6 +86,11 @@ internal class BluetoothVoiceLink(
     fun send(packet: ByteArray) {
         if (packet.size == packetBytes) packets.trySend(QueuedVoice(byteArrayOf(MESH_VOICE_TAG) + packet))
     }
+    fun writeStalled(): Boolean {
+        val started = writingSince
+        return started != 0L && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= 200L
+    }
+
     fun roster(riders: List<String>) { controls.trySend(encodeMeshRoster(riders)) }
 
     suspend fun run(
@@ -94,7 +107,7 @@ internal class BluetoothVoiceLink(
         val remote = input.readUTF()
         require(idPattern.matches(remote) && remote != local)
         val proof = invitation.cipher()
-        val protocol = if (distributed) "ride-peer-rfcomm/1" else "ride-rfcomm-mesh/1"
+        val protocol = if (distributed) "ride-peer-rfcomm/2" else "ride-rfcomm-mesh/1"
         val hello = JSONObject().put("kind", protocol).put("rider", riderId)
             .put("role", if (dialing) "child" else "parent").put("path", JSONArray(parentPath))
         output.writeUTF(proof.seal(local, remote, hello).json().toString())
@@ -137,11 +150,31 @@ internal class BluetoothVoiceLink(
                         controls.onReceiveCatching { it.getOrNull()?.let(::QueuedVoice) }
                         packets.onReceiveCatching { it.getOrNull() }
                     } ?: break
-                    if (System.nanoTime() - packet.createdAt > 200_000_000) continue
-                    val encrypted = outgoing.process(Cipher.ENCRYPT_MODE, packet.packet)
-                    output.writeShort(encrypted.size)
-                    output.write(encrypted)
-                    output.flush()
+                    val started = System.nanoTime()
+                    val age = TimeUnit.NANOSECONDS.toMillis(started - packet.createdAt)
+                    val media = packet.packet[0] == MESH_VOICE_TAG
+                    val payload = when {
+                        media && age > RADIO_MAX_AGE_MS -> null
+                        media && distributed -> MeshPacket.read(packet.packet.copyOfRange(1, packet.packet.size))
+                            ?.afterQueue(age)?.let { byteArrayOf(MESH_VOICE_TAG) + it.wire() }
+                        else -> packet.packet
+                    }
+                    if (payload == null) {
+                        lateDrops.incrementAndGet()
+                        continue
+                    }
+                    val encrypted = outgoing.process(Cipher.ENCRYPT_MODE, payload)
+                    writingSince = started
+                    try {
+                        output.writeShort(encrypted.size)
+                        output.write(encrypted)
+                        output.flush()
+                    } finally {
+                        writingSince = 0L
+                    }
+                    if (media && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) > RADIO_MAX_AGE_MS) {
+                        slowWrites.incrementAndGet()
+                    }
                 }
             } finally {
                 close()
