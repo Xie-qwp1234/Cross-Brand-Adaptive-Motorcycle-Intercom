@@ -5,6 +5,7 @@
 - 將手機與耳機之間的音訊路由、手機間的網路承載、房間成員管理維持為獨立責任。未獲官方介面或實測證據的耳機原生能力保持不可選用。
 - 變更連線路徑時確認麥克風與服務資源的生命週期、重試冪等性、加入上限、訊號驗證和收音迴圈防護。房間密鑰、TURN 憑證、熱點密碼、SDP、原始音訊須避免進入版本控制或常態日誌。
 - 專案維護需同步更新 README.md、AGENTS.md、.gitignore 和套件設定。Node 訊號中繼在 signaling/ 維護 package.json 與 package-lock.json。Git 內的文字統一用 UTF-8、LF 及檔尾換行。Windows Gradle 啟動器於 checkout 轉成 CRLF。
+- 每次完成變更後重讀差異並整理程式碼。刪除確認沒有用途的程式碼，保留有呼叫者或相容性用途的行為，整理後重新跑相關檢查。
 - 每次提交前在 Repository 根目錄跑 `./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest`。在 signaling/ 跑 `npm ci`、`npm run format` 及 `npm run check`。檢查 `git diff --cached --check` 並確認 Git 內沒有 CRLF 或混合換行。
 - 使用分支與 PR 交付，main 由分支保護及 CI 檢查守住。保持 Dependabot 的 Gradle、npm、GitHub Actions、Docker 與 Docker Compose 更新設定。未獲擁有人指示前不自行合併。
 - UI 必須適應窄螢幕、寬螢幕、橫向和大型字體。PWA 依需求個別實作。
