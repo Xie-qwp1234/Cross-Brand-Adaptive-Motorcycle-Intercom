@@ -255,8 +255,12 @@ internal class PeerRideSession(
     }
 
     private fun processAudio(mic: ShortArray) {
+        // Drain remote jitter buffers on the capture cadence even if there are no
+        // active neighbors. Otherwise stale decoded frames can be replayed when
+        // a disconnected rider returns and the session resumes.
+        val playback = RideVoice.mix(decoders.values.mapNotNull { it.poll() })
+        audio.play(playback)
         if (neighbors.isEmpty()) return
-        audio.play(RideVoice.mix(decoders.values.mapNotNull { it.poll() }))
         val voice = MeshPacket(self, PEER_MESH_HOPS, crossedInternet = false, presence = false,
             encoder.encode(audioSequence++, if (muted) silence else mic))
         dispatch(router.originate(voice, neighbors.values, SystemClock.elapsedRealtime()))
