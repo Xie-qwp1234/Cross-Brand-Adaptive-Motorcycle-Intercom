@@ -4,7 +4,7 @@
 
 ## 部署至公網
 
-此套 Compose 設定在同一台 Linux 主機執行 Node 訊號、Caddy HTTPS 及 coturn。先把服務網域的 A 紀錄指向主機的公開 IPv4，並開放 TCP 80、443，TCP／UDP 3478，以及 UDP 49160–49259。NAT 主機也須轉送對應埠。以同一個 WSS 實例服務所有房間，因目前訊號房間保存在程序記憶體。
+此套 Compose 設定在同一台 Linux 主機執行 Node 訊號、Caddy HTTPS 及 coturn。先把服務網域的 A 紀錄指向主機的公開 IPv4，並開放 TCP 80、443，TCP／UDP 3478，以及 UDP 49160–49671。NAT 主機也須轉送對應埠。以同一個 WSS 實例服務所有房間，因目前訊號房間保存在程序記憶體。
 
 在此目錄複製 `example.env` 為 `.env`，填入真實網域及位址。`TURN_RELAY_IP` 是 Linux 主機本機介面 IPv4。主機直接持有公開 IP 時，`TURN_EXTERNAL_IP` 填該公開 IPv4。主機位於 NAT 後時填 `公開IPv4/本機IPv4`。用 `openssl rand -hex 32` 產生僅供營運服務使用的 `TURN_SHARED_SECRET`，並將 `.env` 權限設為 600。Caddy 會為網域申請公信 TLS 憑證。
 

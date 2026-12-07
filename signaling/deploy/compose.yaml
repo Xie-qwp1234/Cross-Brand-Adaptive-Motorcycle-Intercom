@@ -42,7 +42,7 @@ services:
       - --external-ip=${TURN_EXTERNAL_IP:?Set the public IPv4 address or PUBLIC/PRIVATE}
       - --listening-port=3478
       - --min-port=49160
-      - --max-port=49259
+      - --max-port=49671
       - --use-auth-secret
       - --static-auth-secret=${TURN_SHARED_SECRET}
       - --fingerprint
@@ -56,8 +56,8 @@ services:
       - --denied-peer-ip=169.254.0.0-169.254.255.255
       - --denied-peer-ip=172.16.0.0-172.31.255.255
       - --denied-peer-ip=192.168.0.0-192.168.255.255
-      - --user-quota=8
-      - --total-quota=80
+      - --user-quota=32
+      - --total-quota=512
       - --log-file=stdout
 
 volumes:
