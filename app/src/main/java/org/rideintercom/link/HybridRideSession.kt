@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import org.rideintercom.PeerQuality
 import org.rideintercom.SessionStatus
 import org.rideintercom.audio.RideAudio
+import org.rideintercom.audio.RidePlayout
 
 /** Each phone mixes the room minus the destination branch onto each adjacent link. */
 @SuppressLint("MissingPermission")
@@ -50,7 +51,8 @@ internal class HybridRideSession(
     @Volatile private var closed = false
 
     private val capture = Channel<ShortArray>(2, BufferOverflow.DROP_OLDEST)
-    private val audio = RideAudio(scope, { capture.trySend(it) }) { error ->
+    private val playout = RidePlayout()
+    private val audio = RideAudio(scope, { capture.trySend(it) }, playout) { error ->
         scope.launch { if (!closed) onFailure(error) }
     }
     private val silence = ShortArray(RIDE_SAMPLES)
@@ -217,6 +219,8 @@ internal class HybridRideSession(
         entry.deadline?.cancel()
         entry.link.close()
         members.remove(id)
+        playout.remove(id)
+        if (members.isEmpty()) audio.clearRemoteAudio()
         return true
     }
 
@@ -351,6 +355,8 @@ internal class HybridRideSession(
             override fun packet(id: String, bytes: ByteArray) = receive(id, bytes)
             override fun removed(id: String) {
                 members.remove(id)
+                playout.remove(id)
+                if (members.isEmpty()) audio.clearRemoteAudio()
                 updateMesh(force = true)
                 publish()
             }
@@ -387,6 +393,9 @@ internal class HybridRideSession(
         val before = member.buffer.received
         member.buffer.put(packet)
         if (member.buffer.received != before) member.lastFrame = SystemClock.elapsedRealtime()
+        val active = activePaths()
+        playout.retain(active.keys)
+        if (id in active) playout.offer(id, packet, SystemClock.elapsedRealtime())
     }
 
     private fun frame(mic: ShortArray) {
@@ -397,7 +406,6 @@ internal class HybridRideSession(
             val incoming = member.buffer.poll()
             if (incoming != null && id in active) id to incoming else null
         }.toMap()
-        audio.play(RideVoice.mix(fromPeers.values))
         val total = RideVoice.sum(fromPeers.values)
         for ((id, member) in active) {
             val output = RideVoice.mixMinus(local, total, fromPeers[id])

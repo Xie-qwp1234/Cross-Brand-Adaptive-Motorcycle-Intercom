@@ -15,9 +15,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.rideintercom.PeerQuality
 import org.rideintercom.SessionStatus
 import org.rideintercom.audio.RideAudio
+import org.rideintercom.audio.RidePlayout
 
 internal interface RideSession : AutoCloseable {
     var muted: Boolean
@@ -46,7 +48,17 @@ internal class PeerRideSession(
     private val bluetooth = RideBluetooth(context, distributed = true)
     private val neighbors = linkedMapOf<String, MeshNeighbor>()
     private val radios = linkedMapOf<String, Radio>()
-    private val decoders = mutableMapOf<String, RideReceiveBuffer>()
+    private data class Incoming(val id: String, val bytes: ByteArray)
+
+    private val received = mutableMapOf<String, Long>()
+    private val ingress = MediaInbox<Incoming>(48, INGRESS_MAX_AGE_MS, SystemClock::elapsedRealtime)
+    private val playout = RidePlayout()
+    private val internetRetry = InternetRetry()
+    private var spentMedia = 0L
+    private var retiredRadioDrops = 0L
+    private var retiredRadioLate = 0L
+    private var retiredSlowWrites = 0L
+    private var radioStallResets = 0L
     private val retryAt = mutableMapOf<String, Long>()
     private val addressHints = mutableMapOf<String, String>()
     private val listenedSockets = Channel<BluetoothSocket>(3, onUndeliveredElement = { runCatching { it.close() } })
@@ -61,7 +73,7 @@ internal class PeerRideSession(
     private val encoder = RideEncoder()
     private val silence = ShortArray(RIDE_SAMPLES)
     private val capture = Channel<ShortArray>(2, BufferOverflow.DROP_OLDEST)
-    private val audio = RideAudio(scope, { capture.trySend(it) }) { message ->
+    private val audio = RideAudio(scope, { capture.trySend(it) }, playout) { message ->
         scope.launch { if (!closed) onFailure(message) }
     }
     @Volatile private var closed = false
@@ -72,6 +84,14 @@ internal class PeerRideSession(
         listen()
         if (network != null) selectInternet()
         audio.start()
+        jobs += scope.launch {
+            var batch = 0
+            while (isActive) {
+                val item = ingress.receive() ?: break
+                receive(item.value.id, item.value.bytes, item.at)
+                if (++batch % 8 == 0) yield()
+            }
+        }
         jobs += scope.launch {
             try {
                 for (mic in capture) processAudio(mic)
@@ -85,6 +105,14 @@ internal class PeerRideSession(
             while (isActive) {
                 tick()
                 delay(1_000)
+            }
+        }
+        jobs += scope.launch {
+            while (isActive) {
+                delay(100)
+                val stalled = radios.filterValues { it.media.writeStalled() }.keys.toList()
+                radioStallResets += stalled.size
+                stalled.forEach(::dropRadio)
             }
         }
     }
@@ -162,7 +190,7 @@ internal class PeerRideSession(
                 true
             }
         }, packet = { bytes ->
-            scope.launch { receive(id, bytes) }
+            ingress.offer(Incoming(id, bytes))
         }, roster = {}, closed = {
             scope.launch {
                 dropRadio(id)
@@ -173,9 +201,17 @@ internal class PeerRideSession(
 
     private fun dropRadio(id: String) {
         val radio = radios.remove(id) ?: return
-        neighbors.remove(id)
+        detach(id)
+        retiredRadioDrops += radio.media.queueDrops.get()
+        retiredRadioLate += radio.media.lateDrops.get()
+        retiredSlowWrites += radio.media.slowWrites.get()
         retryAt[radio.address] = SystemClock.elapsedRealtime() + 3_000
         radio.media.close()
+    }
+
+    private fun detach(id: String) {
+        neighbors.remove(id)
+        if (neighbors.isEmpty()) audio.clearRemoteAudio()
     }
 
     override fun selectInternet() {
@@ -191,14 +227,15 @@ internal class PeerRideSession(
                 if (closed || !router.hasSeat(riderId, neighbors.values) ||
                     neighbors.values.any { it.rider == riderId && it.path == RidePath.INTERNET }) return false
                 neighbors[id] = MeshNeighbor(id, riderId, RidePath.INTERNET)
+                internetRetry.connected()
                 publish(SystemClock.elapsedRealtime())
                 return true
             }
 
-            override fun packet(id: String, bytes: ByteArray) = receive(id, bytes)
+            override fun packet(id: String, bytes: ByteArray) { ingress.offer(Incoming(id, bytes)) }
 
             override fun removed(id: String) {
-                neighbors.remove(id)
+                detach(id)
                 publish(SystemClock.elapsedRealtime())
             }
 
@@ -207,19 +244,23 @@ internal class PeerRideSession(
                 publish(SystemClock.elapsedRealtime())
             }
         }
-        val call = WebRtcCall(context, scope, config, { message ->
-            val current = rtc
+        fun retry(message: String) {
+            val failed = rtc
             rtc = null
-            current?.close()
-            data.status(message)
-        }, data)
-        rtc = call
+            runCatching { failed?.close() }
+            internetRetry.failed(SystemClock.elapsedRealtime())
+            data.status("$message，將自動重試")
+        }
+
         try {
+            lateinit var call: WebRtcCall
+            call = WebRtcCall(context, scope, config, { message ->
+                if (!closed && rtc === call) retry(message)
+            }, data)
+            rtc = call
             call.start()
         } catch (_: Exception) {
-            rtc = null
-            runCatching { call.close() }
-            data.status("無法啟用網路橋接")
+            retry("無法啟用網路橋接")
         }
     }
 
@@ -230,7 +271,9 @@ internal class PeerRideSession(
         }.keys.toList()
         expired.forEach(::dropRadio)
         router.expire(now)
-        decoders.keys.retainAll(router.riders)
+        received.keys.retainAll(router.riders)
+        playout.retain(router.riders)
+        internetRetry.tick(now, enabled = network != null, active = rtc != null, start = ::selectInternet)
         dispatch(router.originate(MeshPacket.presence(self, presenceSequence++), neighbors.values, now))
         if (radios.size < MAX_RIDE_BLUETOOTH_GUESTS && radios.keys.all { it in neighbors }) {
             val busy = radios.values.map { it.address }.toSet()
@@ -244,29 +287,52 @@ internal class PeerRideSession(
         publish(now)
     }
 
-    private fun receive(id: String, bytes: ByteArray) {
+    private fun receive(id: String, bytes: ByteArray, arrival: Long) {
         val neighbor = neighbors[id] ?: return
-        val packet = MeshPacket.read(bytes) ?: return
         val now = SystemClock.elapsedRealtime()
+        val decoded = MeshPacket.read(bytes) ?: return
+        val packet = decoded.afterQueue(now - arrival)
+        if (packet == null) {
+            spentMedia++
+            return
+        }
         radios[id]?.lastPacket = now
         val forwards = router.receive(packet, neighbor, neighbors.values, now) ?: return
-        if (!packet.presence) decoders.getOrPut(packet.origin, ::RideReceiveBuffer).put(packet.payload)
-        dispatch(forwards)
+        if (!packet.presence) {
+            received[packet.origin] = (received[packet.origin] ?: 0) + 1
+            playout.offer(packet.origin, packet.payload, arrival, now + packet.remainingMs)
+        }
+        dispatch(forwards, now)
     }
 
     private fun processAudio(mic: ShortArray) {
         if (neighbors.isEmpty()) return
-        audio.play(RideVoice.mix(decoders.values.mapNotNull { it.poll() }))
         val voice = MeshPacket(self, PEER_MESH_HOPS, crossedInternet = false, presence = false,
             encoder.encode(audioSequence++, if (muted) silence else mic))
         dispatch(router.originate(voice, neighbors.values, SystemClock.elapsedRealtime()))
     }
 
-    private fun dispatch(forwards: List<MeshForward>) {
+    private fun dispatch(forwards: List<MeshForward>, processingStarted: Long = SystemClock.elapsedRealtime()) {
         for ((neighbor, packet) in forwards) {
-            if (neighbor.path == RidePath.BLUETOOTH) radios[neighbor.link]?.media?.send(packet.wire())
-            else rtc?.sendRidePacket(neighbor.link, packet.wire())
+            val outgoing = packet.afterQueue(SystemClock.elapsedRealtime() - processingStarted)
+            if (outgoing == null) {
+                spentMedia++
+                continue
+            }
+            if (neighbor.path == RidePath.BLUETOOTH) radios[neighbor.link]?.media?.send(outgoing.wire())
+            else rtc?.sendRidePacket(neighbor.link, outgoing.wire())
         }
+    }
+
+    private fun mediaDiagnostics(): String {
+        val render = playout.metrics()
+        val radioDrops = retiredRadioDrops + radios.values.sumOf { it.media.queueDrops.get() }
+        val radioLate = retiredRadioLate + radios.values.sumOf { it.media.lateDrops.get() }
+        val slow = retiredSlowWrites + radios.values.sumOf { it.media.slowWrites.get() }
+        return "收件溢位 ${ingress.overflow.get()} · 過期 ${ingress.late.get() + spentMedia} · " +
+            "重複或過舊 ${router.duplicatesOrOld}\n" +
+            "藍牙溢位 $radioDrops · 過期 $radioLate · 慢寫 $slow · 卡住重連 $radioStallResets\n" +
+            "播放溢位或重複 ${render.dropped} · 過期或亂序逾時 ${render.late} · 補償 ${render.concealed}"
     }
 
     private fun publish(now: Long) {
@@ -278,7 +344,7 @@ internal class PeerRideSession(
             state.copy(
                 message = if (riders.isEmpty()) "等待附近或網路騎士加入" else "無主機騎行房間 · ${riders.size + 1} 人",
                 directDevices = bondedDevices(), localPeerCount = riders.size,
-                localDetails = listOfNotNull(radioNote, internetNote).joinToString("\n").ifBlank { null },
+                localDetails = listOfNotNull(radioNote, internetNote, mediaDiagnostics()).joinToString("\n").ifBlank { null },
                 signalingPath = when {
                     radio && online -> "HYBRID"
                     radio -> "BLUETOOTH"
@@ -286,7 +352,7 @@ internal class PeerRideSession(
                     else -> null
                 },
                 peers = riders.map { rider ->
-                    PeerQuality(rider, "CONNECTED", receivedPackets = decoders[rider]?.received,
+                    PeerQuality(rider, "CONNECTED", receivedPackets = received[rider],
                         path = if (router.radioReachable(rider, now) ||
                             neighbors.values.any { it.rider == rider && it.path == RidePath.BLUETOOTH }) "藍牙 Mesh"
                             else "網際網路")
@@ -307,5 +373,6 @@ internal class PeerRideSession(
         rtc?.close()
         audio.close()
         capture.close()
+        ingress.cancel()
     }
 }

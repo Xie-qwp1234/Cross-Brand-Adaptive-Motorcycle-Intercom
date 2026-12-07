@@ -67,6 +67,23 @@ class PeerMeshRouterTest {
         assertNull(router.receive(voicePacket(self, 2), radio, neighbors, 1_400))
     }
 
+    @Test fun expiryDoesNotForgetSerialsAndEveryQueueConsumesTheSameBudget() {
+        val local = newId()
+        val remote = newId()
+        val router = PeerMeshRouter(local)
+        val edge = MeshNeighbor("radio", remote, RidePath.BLUETOOTH)
+        val packet = voicePacket(remote, 7)
+        assertTrue(router.receive(packet, edge, listOf(edge), 0) != null)
+        router.expire(7_000)
+        assertTrue(router.riders.isEmpty())
+        assertNull(router.receive(packet, edge, listOf(edge), 7_010))
+        assertTrue(router.riders.isEmpty())
+        val remaining = packet.afterQueue(40)?.afterQueue(50)
+        assertEquals(50, remaining?.remainingMs)
+        assertEquals(50, MeshPacket.read(checkNotNull(remaining).wire())?.remainingMs)
+        assertNull(remaining.afterQueue(50))
+    }
+
     @Test fun limitsSourcesAndValidatesPacketAndNamespace() {
         val router = PeerMeshRouter(newId())
         val riders = List(MAX_RIDE_PARTICIPANTS - 1) { newId() }
