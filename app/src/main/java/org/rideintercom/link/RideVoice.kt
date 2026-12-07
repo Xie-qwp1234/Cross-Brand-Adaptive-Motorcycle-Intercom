@@ -39,7 +39,16 @@ internal object RideVoice {
     }
 
     fun mixMinus(mic: ShortArray, others: Map<String, ShortArray>, destination: String): ShortArray =
-        mix(listOf(mic) + others.filterKeys { it != destination }.values)
+        mixMinus(mic, sum(others.values), others[destination])
+
+    fun sum(sources: Collection<ShortArray>): IntArray =
+        IntArray(RIDE_SAMPLES) { index -> sources.sumOf { it[index].toInt() } }
+
+    fun mixMinus(mic: ShortArray, total: IntArray, excluded: ShortArray?): ShortArray =
+        ShortArray(RIDE_SAMPLES) { index ->
+            (mic[index] + total[index] - (excluded?.get(index)?.toInt() ?: 0))
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
 }
 
 internal class RideReceiveBuffer {

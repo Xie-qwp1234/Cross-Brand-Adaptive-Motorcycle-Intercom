@@ -56,7 +56,7 @@ export function createRelay() {
                 rateStart = Date.now();
                 frames = 0;
             }
-            if (++frames > 180) {
+            if (++frames > (members.get(socket)?.profile === "ride" ? 720 : 180)) {
                 socket.close(1008, "rate limit");
                 return;
             }
@@ -68,21 +68,22 @@ export function createRelay() {
                 return;
             }
             if (event?.type === "join" && !members.has(socket)) {
-                const { room, id: peerId } = event;
-                if (typeof room !== "string" || !id.test(room) || typeof peerId !== "string" || !id.test(peerId)) {
+                const { room, id: peerId, profile = "legacy" } = event;
+                if (!["legacy", "ride"].includes(profile) || typeof room !== "string" || !id.test(room) || typeof peerId !== "string" || !id.test(peerId)) {
                     socket.close(1008, "invalid join");
                     return;
                 }
-                const sameRoom = [...members.values()].filter((member) => member.room === room);
+                const roomKey = `${profile}:${room}`;
+                const sameRoom = [...members.values()].filter((member) => member.room === roomKey);
                 if (sameRoom.some((member) => member.id === peerId)) {
                     socket.close(1008, "duplicate id");
                     return;
                 }
-                if (sameRoom.length >= 4) {
+                if (sameRoom.length >= (profile === "ride" ? 16 : 4)) {
                     send(socket, { type: "error", code: "room_full" });
                     return;
                 }
-                members.set(socket, { room, id: peerId });
+                members.set(socket, { room: roomKey, id: peerId, profile });
                 clearTimeout(joinTimeout);
                 send(socket, { type: "joined" });
                 return;

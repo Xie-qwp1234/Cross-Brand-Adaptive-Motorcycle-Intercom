@@ -2,7 +2,7 @@
 
 **騎行對講 · Ride Intercom**
 
-Android 12+ 的跨品牌機車對講原型。近端騎士的手機以 Bluetooth Classic 直接傳送 Opus 語音，遠端騎士透過網際網路加入同一個房間。每位騎士可使用自己手機所支援的安全帽藍牙耳機。房間由一支手機主持，最多四位騎士。
+Android 12+ 的跨品牌機車對講原型。近端騎士的手機以 Bluetooth Classic 直接傳送 Opus 語音，遠端騎士透過網際網路加入同一個房間。每位騎士可使用自己手機所支援的安全帽藍牙耳機。房間由一支手機主持，最多 16 位騎士（含主機）。主機目前最多接三個藍牙加入者，其餘使用網路。16 人通話品質待實機驗證。
 
 [技術架構](ARCHITECTURE.md) · [開發與驗證狀態](PROJECT_STATE.md) · [實機驗證計畫](docs/TEST_PLAN.md) · [硬體相容性矩陣](docs/hardware-matrix.csv)
 
@@ -58,7 +58,7 @@ voice.example.org {
 }
 ```
 
-各手機使用相同伺服器與房間邀請碼。訊號伺服器轉送加密的連線資訊；WebRTC 另外透過 ICE 選擇直連或 TURN。混合騎行房間使用同一個訊號中繼，不需修改中繼協定。可填 `stun:your-stun.example.org:3478` 和 `turns:your-turn.example.org:5349?transport=tcp`，使用部署服務核發的短效 TURN 帳密。Repository 包含訊號程式與測試，實際跨網路服務需要可連線的 WSS 和 TURN 部署。
+各手機使用相同伺服器與房間邀請碼。訊號伺服器轉送加密的連線資訊；WebRTC 另外透過 ICE 選擇直連或 TURN。16 人騎行房間需要更新 App 與 WSS 訊號中繼至本版。網路騎士應使用同一版本加入，以使用相同的房間類型。可填 `stun:your-stun.example.org:3478` 和 `turns:your-turn.example.org:5349?transport=tcp`，使用部署服務核發的短效 TURN 帳密。Repository 包含訊號程式與測試，實際跨網路服務需要可連線的 WSS 和 TURN 部署。
 
 ## 實測入口
 

@@ -7,7 +7,8 @@ import { createRelay } from "./relay.mjs";
 
 const makeId = () => randomBytes(16).toString("base64url");
 
-test("four riders, isolated rooms, authenticated-envelope forwarding, leave and rejoin", { timeout: 5000 },
+for (const [profile, limit] of [["legacy", 4], ["ride", 16]]) {
+test(`${profile}: ${limit} seats, room isolation, forwarding and rejoin`, { timeout: 5000 },
     async (context) => {
         const relay = createRelay().listen(0, "127.0.0.1");
         await once(relay, "listening");
@@ -19,7 +20,7 @@ test("four riders, isolated rooms, authenticated-envelope forwarding, leave and 
         const room = makeId();
         const endpoint = `ws://127.0.0.1:${relay.address().port}/signal`;
 
-        async function join(targetRoom = room) {
+        async function join(targetRoom = room, targetProfile = profile) {
             const socket = new WebSocket(endpoint);
             const id = makeId();
             const recorded = [];
@@ -28,12 +29,12 @@ test("four riders, isolated rooms, authenticated-envelope forwarding, leave and 
             socket.on("message", (frame) => recorded.push(JSON.parse(frame)));
             await once(socket, "open");
             const response = once(socket, "message");
-            socket.send(JSON.stringify({ type: "join", room: targetRoom, id }));
+            socket.send(JSON.stringify({ type: "join", room: targetRoom, profile: targetProfile, id }));
             return { ...client, response: JSON.parse((await response)[0]) };
         }
 
         const group = [];
-        for (let index = 0; index < 4; index++) {
+        for (let index = 0; index < limit; index++) {
             const client = await join();
             assert.deepEqual(client.response, { type: "joined" });
             group.push(client);
@@ -42,6 +43,8 @@ test("four riders, isolated rooms, authenticated-envelope forwarding, leave and 
         const rejected = await join();
         assert.deepEqual(rejected.response, { type: "error", code: "room_full" });
         const outsider = await join(makeId());
+        const otherProfile = await join(room, profile === "ride" ? "legacy" : "ride");
+        assert.equal(otherProfile.response.type, "joined");
         const frame = { type: "signal", from: sender.id, to: receiver.id,
             nonce: randomBytes(12).toString("base64url"), body: randomBytes(32).toString("base64url") };
         const delivery = once(receiver.socket, "message");
@@ -58,6 +61,8 @@ test("four riders, isolated rooms, authenticated-envelope forwarding, leave and 
         listener.socket.close();
         assert.deepEqual(JSON.parse((await leftEvent)[0]), { type: "left", id: listener.id });
         assert.equal(outsider.recorded.length, 1);
+        assert.equal(otherProfile.recorded.length, 1);
         assert.equal(receiver.recorded.filter((event) => event.type === "signal").length, 2);
         assert.deepEqual((await join()).response, { type: "joined" });
     });
+}

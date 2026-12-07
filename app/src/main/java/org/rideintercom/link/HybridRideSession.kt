@@ -104,7 +104,7 @@ internal class HybridRideSession(
     private fun listen() {
         acceptJob = scope.launch {
             for (socket in accepted) {
-                if (closed || bluetoothLinks.size >= MAX_PARTICIPANTS - 1) {
+                if (closed || bluetoothLinks.size >= MAX_RIDE_BLUETOOTH_GUESTS) {
                     runCatching { socket.close() }
                 } else addBluetooth(socket, dialing = false)
             }
@@ -234,7 +234,7 @@ internal class HybridRideSession(
         val sameRider = members.values.filter { it.rider == rider }
         if (sameRider.any { it.path == path }) return false
         if (!host) return members.values.none { it.path == path }
-        return sameRider.isNotEmpty() || members.values.map { it.rider }.distinct().size < MAX_PARTICIPANTS - 1
+        return sameRider.isNotEmpty() || members.values.map { it.rider }.distinct().size < MAX_RIDE_PARTICIPANTS - 1
     }
 
     private fun activePaths(): Map<String, Member> {
@@ -305,8 +305,9 @@ internal class HybridRideSession(
             if (incoming != null && id in active) id to incoming else null
         }.toMap()
         audio.play(RideVoice.mix(fromPeers.values))
+        val total = if (host) RideVoice.sum(fromPeers.values) else null
         for ((id, member) in active) {
-            val output = if (host) RideVoice.mixMinus(local, fromPeers, id) else local
+            val output = if (total != null) RideVoice.mixMinus(local, total, fromPeers[id]) else local
             member.send(member.encoder.encode(member.sequence++, output))
         }
     }

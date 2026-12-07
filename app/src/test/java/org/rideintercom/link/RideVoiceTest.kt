@@ -32,6 +32,10 @@ class RideVoiceTest {
         assertArrayEquals(ShortArray(RIDE_SAMPLES) { 100 }, RideVoice.mixMinus(mic, peerFrames, "near"))
         assertArrayEquals(ShortArray(RIDE_SAMPLES) { 1_700 }, RideVoice.mixMinus(mic, peerFrames, "far"))
         assertArrayEquals(ShortArray(RIDE_SAMPLES) { 800 }, RideVoice.mix(peerFrames.values))
+        val fifteenGuests = List(MAX_RIDE_PARTICIPANTS - 1) { ShortArray(RIDE_SAMPLES) { 2_300 } }
+        val total = RideVoice.sum(fifteenGuests)
+        assertArrayEquals(ShortArray(RIDE_SAMPLES) { 32_700 },
+            RideVoice.mixMinus(mic, total, fifteenGuests.first()))
     }
 
     @Test fun encryptedOpusFrameRoundTripsAndBufferDropsOldPackets() {

@@ -162,7 +162,7 @@ internal class WebRtcCall(
                 if (transport !== active || closed) return@launch
                 when (event) {
                     TransportEvent.Open -> if (!active.send(JSONObject().put("type", "join").put("id", self)
-                            .put("room", if (rideData == null) config.invitation.room else config.invitation.rideSignalingRoom()).toString())) retry("無法加入房間")
+                            .put("profile", if (rideData == null) "legacy" else "ride").put("room", if (rideData == null) config.invitation.room else config.invitation.rideSignalingRoom()).toString())) retry("無法加入房間")
                     is TransportEvent.Message -> receive(event.text)
                     is TransportEvent.Closed -> retry(event.reason)
                 }
@@ -202,7 +202,7 @@ internal class WebRtcCall(
                 else rideData.status("網路訊號已連線")
                 hello("*")
             }
-            "error" -> if (wire.optString("code") == "room_full") retry("房間已達四人上限")
+            "error" -> if (wire.optString("code") == "room_full") retry("訊號房間已滿")
             "left" -> {
                 removePeer(wire.optString("id"))
                 publish()
@@ -220,7 +220,11 @@ internal class WebRtcCall(
                         val rider = payload.optString("rider")
                         if (data != null && (payload.optString("role") != (if (data.host) "guest" else "host") ||
                             !idPattern.matches(rider) || rider == data.riderId)) return
-                        val limit = if (data?.host == false) 1 else MAX_PARTICIPANTS - 1
+                        val limit = when (data?.host) {
+                            true -> MAX_RIDE_PARTICIPANTS - 1
+                            false -> 1
+                            null -> MAX_PARTICIPANTS - 1
+                        }
                         if (peerId in peers || peers.size >= limit) return
                         val peer = createPeer(peerId) ?: return
                         peers[peerId] = peer

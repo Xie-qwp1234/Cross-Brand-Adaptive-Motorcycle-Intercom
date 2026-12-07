@@ -11,6 +11,8 @@ import javax.crypto.spec.SecretKeySpec
 
 internal const val RELAY_PORT = 8765
 internal const val MAX_PARTICIPANTS = 4
+internal const val MAX_RIDE_PARTICIPANTS = 16
+internal const val MAX_RIDE_BLUETOOTH_GUESTS = 3
 internal const val MAX_WIRE_BYTES = 32_768
 internal val idPattern = Regex("[A-Za-z0-9_-]{22}")
 private val tokenPattern = Regex("[A-Za-z0-9_-]{43}")

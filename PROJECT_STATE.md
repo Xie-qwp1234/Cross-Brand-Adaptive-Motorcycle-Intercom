@@ -2,7 +2,7 @@
 
 更新日期為 2026-12-06（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
-## 騎行房間迭代 · 0.2.0
+## 騎行房間迭代 · 0.3.0
 
 - 加入手機對手機的加密 RFCOMM 語音承載，並以 WebRTC Data Channel 讓遠端和藍牙近端同時進入一個主機房間。
 - 通話使用 Opus，主機逐人排除其自身音訊。加入者藍牙失敗時若有網路設定會轉至網路，之後定期測試並恢復藍牙。已配對裝置由加入者選擇；遠距端點須部署。
@@ -21,7 +21,7 @@
 ## 自動化驗證
 
 - Gradle Wrapper 完成 `assembleDebug`、`lintDebug` 與 `testDebugUnitTest`。Android Lint 無錯誤，仍有三則 AndroidX 依賴版本更新提示。
-- Android JVM 測試九項通過，涵蓋房間訊號與藍牙方向性加密、重播防護、Opus 封包、混音、備援路徑選擇、重連及手機內訊號中繼。Node.js 的四端訊號中繼整合測試一項通過。
+- Android JVM 測試九項通過，涵蓋房間訊號與藍牙方向性加密、重播防護、Opus 封包、混音、備援路徑選擇、重連及手機內訊號中繼。Node.js 驗證騎行房間 16 個訊號連線、拒絕第 17 個連線，以及原有模式 4 個連線的上限。16 人實體語音仍待驗證。
 - 延遲工具通過合成 WAV 的標記計算檢查。150 ms 恰等於門檻時，輸出為未低於門檻。合成樣本在工具輸出中標示為不具實體驗收資格。
 - 除錯 APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。APK 簽章、Android 12 最低版本與原生 ABI 經工具檢查。雲端工作區無已連接的 Android 手機或耳機可做執行與聲學驗證。
 
