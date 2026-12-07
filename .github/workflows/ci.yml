@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      bluetooth_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,7 +51,7 @@ jobs:
         uses: gradle/actions/wrapper-validation@v4
       - name: Build, lint and unit test
         env:
-          RIDE_SIGNAL_URL: ${{ vars.RIDE_SIGNAL_URL }}
+          RIDE_SIGNAL_URL: ${{ !inputs.bluetooth_only && vars.RIDE_SIGNAL_URL || '' }}
         run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
       - name: Upload debug APK
         if: success()
@@ -69,6 +74,7 @@ jobs:
           retention-days: 7
 
   signaling:
+    if: ${{ !inputs.bluetooth_only }}
     name: Node signaling tests
     runs-on: ubuntu-latest
     timeout-minutes: 10

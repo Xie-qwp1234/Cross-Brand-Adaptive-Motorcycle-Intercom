@@ -1,4 +1,4 @@
-name: Publish signaling image
+name: Publish versioned artifacts
 
 on:
   push:
@@ -6,10 +6,12 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   publish:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,6 +30,7 @@ jobs:
         run: |
           npm ci
           npm run check
+          npm audit --omit=dev --audit-level=high
       - name: Build and verify image
         shell: bash
         run: |
@@ -42,7 +45,10 @@ jobs:
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" signaling
           container=$(docker run -d -p 127.0.0.1:18765:8765 "$image")
           trap 'docker rm -f "$container" >/dev/null' EXIT
-          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:18765/health
+          if ! curl -fsS --max-time 2 --retry 8 --retry-delay 1 --retry-all-errors http://127.0.0.1:18765/health; then
+            docker logs "$container"
+            exit 1
+          fi
           echo "RELAY_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Push versioned image to GitHub Packages
         env:
@@ -51,3 +57,32 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$RELAY_IMAGE"
           docker image inspect "$RELAY_IMAGE" --format '{{join .RepoDigests "\n"}}' >> "$GITHUB_STEP_SUMMARY"
+
+  verify-preview:
+    if: contains(github.ref_name, '-preview.')
+    uses: ./.github/workflows/ci.yml
+    with:
+      bluetooth_only: true
+
+  attach-preview:
+    needs: [publish, verify-preview]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve verified Android APK
+        uses: actions/download-artifact@v7
+        with:
+          name: android-debug-apk
+          path: preview
+      - name: Attach APK and checksum to the release
+        working-directory: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          apk="ride-intercom-$GITHUB_REF_NAME-bluetooth-debug.apk"
+          mv app-debug.apk "$apk"
+          sha256sum "$apk" > SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" "$apk" SHA256SUMS.txt

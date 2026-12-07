@@ -54,7 +54,7 @@ GitHub 擁有人可在 [Rulesets 設定](https://github.com/Xie-qwp1234/Cross-Br
 版本標籤會觸發 GitHub Actions 測試並建置 Linux x86-64 訊號中繼映像。容器通過健康檢查後，工作流程會將相同版本推到 [GitHub Packages](https://github.com/Xie-qwp1234?tab=packages)。預覽版使用獨立的版本標籤。
 
 ```sh
-docker pull ghcr.io/xie-qwp1234/cross-brand-adaptive-motorcycle-intercom-signaling:v0.6.0-preview.1
+docker pull ghcr.io/xie-qwp1234/cross-brand-adaptive-motorcycle-intercom-signaling:v0.6.0-preview.2
 ```
 
 私有套件需要具備讀取權限的 GHCR 登入。營運服務還需要依部署手冊設定 Caddy、coturn、公開 DNS 與 TURN 共享密鑰。發佈容器映像不會啟動公開服務。
