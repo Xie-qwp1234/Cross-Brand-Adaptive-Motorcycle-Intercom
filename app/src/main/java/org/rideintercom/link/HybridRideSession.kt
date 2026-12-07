@@ -19,7 +19,7 @@ import org.rideintercom.PeerQuality
 import org.rideintercom.SessionStatus
 import org.rideintercom.audio.RideAudio
 
-/** The host mixes only the current frame from each other rider for each destination. */
+/** Each phone mixes the room minus the destination branch onto each adjacent link. */
 @SuppressLint("MissingPermission")
 internal class HybridRideSession(
     private val context: Context,
@@ -35,9 +35,10 @@ internal class HybridRideSession(
         var sequence = 0
         val connectedAt = SystemClock.elapsedRealtime()
         var lastFrame: Long? = null
+        var requested = listOf(rider)
     }
 
-    private class PendingLink(val link: BluetoothVoiceLink) {
+    private class PendingLink(val link: BluetoothVoiceLink, val dialing: Boolean) {
         var deadline: Job? = null
     }
 
@@ -55,6 +56,10 @@ internal class HybridRideSession(
     private val silence = ShortArray(RIDE_SAMPLES)
     private val members = linkedMapOf<String, Member>()
     private val bluetoothLinks = mutableMapOf<String, PendingLink>()
+    private var upstream: String? = null
+    private var path = if (host) listOf(riderId) else emptyList()
+    private var parentGrant = emptySet<String>()
+    private var branchGrants = emptyMap<String, List<String>>()
     private var rtc: WebRtcCall? = null
     private var wifiStatus: String? = null
     private var bluetoothStatus: String? = null
@@ -82,20 +87,23 @@ internal class HybridRideSession(
             while (isActive) {
                 delay(1_000)
                 val now = SystemClock.elapsedRealtime()
-                members.filterValues { it.path == RidePath.BLUETOOTH &&
-                    now - (it.lastFrame ?: it.connectedAt) > 5_000 }
-                    .keys.toList().forEach(::dropBluetooth)
+                val active = activePaths()
+                members.filter { (id, member) ->
+                    member.path == RidePath.BLUETOOTH &&
+                        now - (member.lastFrame ?: member.connectedAt) > (if (id in active) 5_000 else 8_000)
+                }.keys.toList().forEach(::dropBluetooth)
+                updateMesh(force = true)
                 publish()
             }
         }
+        listen()
         if (host) {
-            listen()
             if (network != null) startInternet()
         } else {
             val available = bluetooth.bondedDevices()
             SessionStatus.update { it.copy(directDevices = available, rideInternetAvailable = network != null) }
-            bluetoothStatus = if (available.isEmpty()) "請先在 Android 設定配對主機手機"
-                else "選擇已配對的主機手機"
+            bluetoothStatus = if (available.isEmpty()) "請先在 Android 設定配對主機或中繼手機"
+                else "選擇已配對的主機或中繼手機"
             if (available.isEmpty() && network != null) startInternet()
         }
         publish()
@@ -104,7 +112,8 @@ internal class HybridRideSession(
     private fun listen() {
         acceptJob = scope.launch {
             for (socket in accepted) {
-                if (closed || bluetoothLinks.size >= MAX_RIDE_BLUETOOTH_GUESTS) {
+                if (closed || !canRelay() ||
+                    bluetoothLinks.values.count { !it.dialing } >= MAX_RIDE_BLUETOOTH_GUESTS) {
                     runCatching { socket.close() }
                 } else addBluetooth(socket, dialing = false)
             }
@@ -120,7 +129,7 @@ internal class HybridRideSession(
                     listener = server
                 }
                 scope.launch {
-                    if (!closed) { bluetoothStatus = "藍牙主機已開放"; publish() }
+                    if (!closed && host) { bluetoothStatus = "藍牙 Mesh 主機已開放"; publish() }
                 }
                 while (isActive) {
                     val socket = server.accept()
@@ -131,7 +140,7 @@ internal class HybridRideSession(
                 scope.launch {
                     if (!closed) {
                         bluetoothStatus = error.message ?: "藍牙主機無法開啟"
-                        if (network == null) onFailure(bluetoothStatus.orEmpty()) else publish()
+                        if (host && network == null) onFailure(bluetoothStatus.orEmpty()) else publish()
                     }
                 }
             }
@@ -143,7 +152,7 @@ internal class HybridRideSession(
         retry?.cancel()
         guestAddress = address
         bluetoothFailures = 0
-        bluetoothLinks.keys.toList().forEach(::dropBluetoothQuietly)
+        resetMesh()
         connectBluetooth(address)
     }
 
@@ -151,14 +160,14 @@ internal class HybridRideSession(
         if (closed || host || network == null) return
         retry?.cancel()
         guestAddress = null
-        bluetoothLinks.keys.toList().forEach(::dropBluetoothQuietly)
+        resetMesh()
         bluetoothStatus = null
         startInternet()
         publish()
     }
 
     private fun connectBluetooth(address: String) {
-        bluetoothStatus = "正在透過藍牙連接主機"
+        bluetoothStatus = "正在透過藍牙連接主機或中繼"
         val socket = runCatching { bluetooth.socket(address) }.getOrElse {
             retryBluetooth()
             return
@@ -169,29 +178,35 @@ internal class HybridRideSession(
 
     private fun addBluetooth(socket: BluetoothSocket, dialing: Boolean) {
         val id = newId()
-        val link = BluetoothVoiceLink(socket, invitation, dialing, riderId)
-        val entry = PendingLink(link)
+        val initialPath = if (dialing) emptyList() else path
+        val link = BluetoothVoiceLink(socket, invitation, dialing, riderId, initialPath)
+        val entry = PendingLink(link, dialing)
         bluetoothLinks[id] = entry
         entry.deadline = scope.launch {
             delay(8_000)
             if (id !in members) dropBluetooth(id)
         }
-        link.launch(scope, ready = { rider ->
+        link.launch(scope, ready = { rider, newPath ->
             withContext(Dispatchers.Main) {
-                if (closed || bluetoothLinks[id] !== entry || !admit(rider, RidePath.BLUETOOTH)) {
-                    return@withContext false
-                }
+                if (closed || bluetoothLinks[id] !== entry ||
+                    (dialing && upstream != null) ||
+                    (!dialing && (!canRelay() || initialPath != path ||
+                        children().values.any { it.rider == rider }))) return@withContext false
                 entry.deadline?.cancel()
-                if (!host) {
-                    bluetoothFailures = 0
-                    bluetoothStatus = "藍牙直連主機"
+                if (dialing) {
+                    upstream = id
+                    path = newPath
+                    bluetoothStatus = "等待藍牙 Mesh 房間授權"
                 }
                 members[id] = Member(rider, RidePath.BLUETOOTH, link::send)
+                updateMesh(force = true)
                 publish()
                 true
             }
         }, packet = { packet ->
             scope.launch { receive(id, packet) }
+        }, roster = { riders ->
+            scope.launch { receiveRoster(id, riders) }
         }, closed = {
             scope.launch { dropBluetooth(id) }
         })
@@ -206,10 +221,74 @@ internal class HybridRideSession(
     }
 
     private fun dropBluetooth(id: String) {
+        val dialing = bluetoothLinks[id]?.dialing == true
         if (!dropBluetoothQuietly(id) || closed) return
-        if (!host) retryBluetooth()
+        if (dialing) {
+            resetMesh()
+            retryBluetooth()
+        }
+        updateMesh(force = true)
         publish()
     }
+
+    private fun resetMesh() {
+        bluetoothLinks.keys.toList().forEach(::dropBluetoothQuietly)
+        upstream = null
+        path = if (host) listOf(riderId) else emptyList()
+        parentGrant = emptySet()
+        branchGrants = emptyMap()
+    }
+
+    private fun canRelay(): Boolean =
+        path.isNotEmpty() && path.size <= MAX_BLUETOOTH_HOPS && (host || riderId in parentGrant)
+
+    private fun children(): Map<String, Member> =
+        members.filter { (id, member) -> id != upstream && member.path == RidePath.BLUETOOTH }
+
+    private fun receiveRoster(id: String, riders: List<String>) {
+        val member = members[id]?.takeIf { it.path == RidePath.BLUETOOTH } ?: return
+        if (id == upstream) {
+            val grant = if (riderId in riders) riders.toSet() else emptySet()
+            if (grant == parentGrant) return
+            if (riderId in parentGrant && riderId !in grant) {
+                dropBluetooth(id)
+                return
+            }
+            parentGrant = grant
+            if (riderId in grant) {
+                bluetoothFailures = 0
+                bluetoothStatus = "藍牙 Mesh 已連線 · ${path.size - 1} 跳"
+            }
+        } else {
+            if (riders.firstOrNull() != member.rider || riders.any { it in path } ||
+                riders == member.requested) return
+            member.requested = riders
+        }
+        updateMesh(force = true)
+        publish()
+    }
+
+    private fun updateMesh(force: Boolean = false) {
+        val children = children()
+        val requests = children.mapValues { it.value.requested }
+        val grants = if (host) allocateMeshSeats(requests, internetRiders(), branchGrants)
+            else splitMeshSeats(requests, parentGrant - riderId)
+        for ((id, child) in children) {
+            val granted = grants[id].orEmpty()
+            if (granted != branchGrants[id].orEmpty()) child.buffer.clearQueued()
+            if (force || granted != branchGrants[id].orEmpty()) bluetoothLinks[id]?.link?.roster(granted)
+        }
+        branchGrants = grants
+        upstream?.let { id ->
+            val request = (listOf(riderId) + requests.values.flatten()).distinct().take(MAX_RIDE_PARTICIPANTS)
+            bluetoothLinks[id]?.link?.roster(request)
+        }
+    }
+
+    private fun internetRiders(): Set<String> =
+        members.values.filter { it.path == RidePath.INTERNET }.map { it.rider }.toSet()
+
+    private fun meshRiders(): Set<String> = branchGrants.values.flatten().toSet()
 
     private fun retryBluetooth() {
         val address = guestAddress ?: return
@@ -225,21 +304,33 @@ internal class HybridRideSession(
         retry?.cancel()
         retry = scope.launch {
             delay(wait)
-            if (guestAddress == address && !closed) connectBluetooth(address)
+            if (guestAddress != address || closed) return@launch
+            val alternatives = runCatching { bluetooth.bondedPhoneAddresses() }.getOrDefault(emptyList())
+            val candidates = (listOf(address) + alternatives).distinct()
+            connectBluetooth(candidates[bluetoothFailures % candidates.size])
         }
         publish()
     }
 
-    private fun admit(rider: String, path: RidePath): Boolean {
-        val sameRider = members.values.filter { it.rider == rider }
-        if (sameRider.any { it.path == path }) return false
-        if (!host) return members.values.none { it.path == path }
-        return sameRider.isNotEmpty() || members.values.map { it.rider }.distinct().size < MAX_RIDE_PARTICIPANTS - 1
+    private fun admitInternet(rider: String): Boolean {
+        val internet = internetRiders()
+        if (rider in internet) return false
+        if (!host) return internet.isEmpty()
+        val occupied = meshRiders() + internet
+        return rider in occupied || occupied.size < MAX_RIDE_PARTICIPANTS - 1
     }
 
     private fun activePaths(): Map<String, Member> {
-        val routes = members.map { (id, member) -> RideRoute(id, member.rider, member.path, member.lastFrame) }
-        return preferredRideRoutes(routes, host, SystemClock.elapsedRealtime()).associateWith { members.getValue(it) }
+        val parent = upstream
+        val meshConnected = parent != null && riderId in parentGrant
+        val near = if (host) meshRiders() else emptySet()
+        return members.filter { (id, member) ->
+            when {
+                member.path == RidePath.INTERNET -> if (host) member.rider !in near else !meshConnected
+                id == parent -> meshConnected
+                else -> (host || meshConnected) && member.rider in branchGrants[id].orEmpty()
+            }
+        }
     }
 
     private fun startInternet() {
@@ -250,8 +341,9 @@ internal class HybridRideSession(
             override val riderId = this@HybridRideSession.riderId
 
             override fun ready(id: String, riderId: String): Boolean {
-                if (closed || !admit(riderId, RidePath.INTERNET)) return false
+                if (closed || !admitInternet(riderId)) return false
                 members[id] = Member(riderId, RidePath.INTERNET) { rtc?.sendRidePacket(id, it) }
+                updateMesh(force = true)
                 publish()
                 return true
             }
@@ -259,6 +351,7 @@ internal class HybridRideSession(
             override fun packet(id: String, bytes: ByteArray) = receive(id, bytes)
             override fun removed(id: String) {
                 members.remove(id)
+                updateMesh(force = true)
                 publish()
             }
 
@@ -305,9 +398,9 @@ internal class HybridRideSession(
             if (incoming != null && id in active) id to incoming else null
         }.toMap()
         audio.play(RideVoice.mix(fromPeers.values))
-        val total = if (host) RideVoice.sum(fromPeers.values) else null
+        val total = RideVoice.sum(fromPeers.values)
         for ((id, member) in active) {
-            val output = if (total != null) RideVoice.mixMinus(local, total, fromPeers[id]) else local
+            val output = RideVoice.mixMinus(local, total, fromPeers[id])
             member.send(member.encoder.encode(member.sequence++, output))
         }
     }
@@ -315,22 +408,27 @@ internal class HybridRideSession(
     private fun publish() {
         if (closed) return
         val active = activePaths()
-        val peers = active.map { (_, member) ->
+        val peers = active.map { (id, member) ->
             val received = member.buffer.received
             val total = received + member.buffer.skipped
             PeerQuality(member.rider, "CONNECTED", lossPercent = if (total > 0)
                 100.0 * member.buffer.skipped / total else null, receivedPackets = received,
-                path = if (member.path == RidePath.BLUETOOTH) "藍牙直連" else "網際網路")
+                path = when {
+                    member.path == RidePath.INTERNET -> "網際網路"
+                    id == upstream -> "藍牙 Mesh · 上游"
+                    else -> "藍牙 Mesh · ${branchGrants[id].orEmpty().size} 人分支"
+                })
         }
         val paths = active.values.map { it.path }.toSet()
+        val count = if (host) (meshRiders() + internetRiders()).size else peers.size
         SessionStatus.update {
-            it.copy(peers = peers, localPeerCount = peers.size, localDetails =
+            it.copy(peers = peers, localPeerCount = count, localDetails =
                 listOfNotNull(bluetoothStatus, wifiStatus).joinToString("\n").ifBlank { null },
                 message = when {
-                    peers.isNotEmpty() && host -> "騎行房間 · ${peers.size + 1} 人"
+                    count > 0 && host -> "騎行房間 · ${count + 1} 人"
                     peers.isNotEmpty() -> "已連上騎行房間"
                     host -> "等待騎士加入"
-                    else -> "等待連上房間主機"
+                    else -> "等待連上房間"
                 }, signalingPath = when {
                     paths.size > 1 -> "HYBRID"
                     RidePath.BLUETOOTH in paths -> "BLUETOOTH"

@@ -6,11 +6,11 @@
 
 **官方文件。** Android 公開 API 支援已配對裝置以安全 RFCOMM socket 建立雙向資料連線。WebRTC Data Channel 可用 SCTP／DTLS 承載應用資料，並支援無序及限制重傳的設定。[Android Bluetooth](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices) · [RFC 8831](https://www.rfc-editor.org/rfc/rfc8831)
 
-**工程設計。** 將耳機與手機的通話音訊當作輸入／輸出，另一條手機間的 RFCOMM 鏈路承載主機與近端騎士之間的真正語音封包。遠端騎士和主機之間使用 WebRTC Data Channel、ICE 和選配的 STUN／TURN，訊號透過 WSS。每個封包包含 20 ms、16 kHz 單聲道 Opus 及序號，使用 Concentus 的 VoIP 編碼，目標編碼率 20 kbps。RFCOMM 是有序串流，App 的待送與待播佇列有限。WebRTC 使用無序、無應用層重傳的 Data Channel，傳送積壓時略過舊的語音。[Concentus](https://central.sonatype.com/artifact/io.github.jaredmdobson/concentus/1.0.2)
+**工程設計。** 將耳機與手機的通話音訊當作輸入／輸出，手機的 RFCOMM 鏈路承載各相鄰節點之間的語音封包。遠端騎士和主機之間使用 WebRTC Data Channel、ICE 和選配的 STUN／TURN，訊號透過 WSS。每個封包包含 20 ms、16 kHz 單聲道 Opus 及序號，使用 Concentus 的 VoIP 編碼，目標編碼率 20 kbps。RFCOMM 是有序串流，App 的待送與待播佇列有限。WebRTC 使用無序、無應用層重傳的 Data Channel，傳送積壓時略過舊的語音。[Concentus](https://central.sonatype.com/artifact/io.github.jaredmdobson/concentus/1.0.2)
 
-主機將自己的麥克風與各其他騎士分別混音給每位收聽者，排除該收聽者自己的音訊。每個目的端各自維護 Opus 編碼器與序列。所有路徑共用相同房間邀請碼。RFCOMM 兩端以新產生的識別碼驗證持有該金鑰，並以獨立的方向性 AES-GCM 金鑰加密語音。網路 SDP、ICE 與身分由房間金鑰保護，語音由 Data Channel 的 DTLS 保護。使用房間金鑰的成員屬同一信任域，主機可解碼並混音。騎行房間有獨立訊號名稱空間。
+各節點將本機麥克風與其他分支混音，再把排除目的分支的訊號送往該分支。以同一條邊接到的訊號沿其他邊播放或轉送。每個目的端各自維護 Opus 編碼器與序列。所有路徑共用相同房間邀請碼。RFCOMM 兩端以新產生的識別碼驗證持有該金鑰，並以獨立的方向性 AES-GCM 金鑰加密語音。網路 SDP、ICE 與身分由房間金鑰保護，語音由 Data Channel 的 DTLS 保護。使用房間金鑰的成員屬同一信任域，主機可解碼並混音。騎行房間有獨立訊號名稱空間。
 
-用通話期間的騎士 ID 對應備援鏈路。加入者在選擇已配對主機之後先嘗試 Bluetooth，連線逾時或中斷後以網路加入；恢復時由主機在收到新的 Bluetooth 語音封包後切換有效路徑。主機每位騎士只選一條媒體路徑，已建立的網路連線可維持待命。可看到各路徑的實際參與者與序號遺失指標。藍牙是否可連與封包是否新鮮是此階段的切換依據。騎行房間由單一主機轉送，目前無多跳自組網、主機換手或原廠對講網路橋接。
+用通話期間的騎士 ID 對應備援鏈路。加入者在選擇已配對主機之後先嘗試 Bluetooth，連線逾時或中斷後以網路加入；恢復時由主機授予該騎士的藍牙路徑席位後切換有效路徑。主機每位騎士只選一條媒體路徑，已建立的網路連線可維持待命。可看到各路徑的實際參與者與序號遺失指標。藍牙是否可連與封包是否新鮮是此階段的切換依據。騎行房間使用一棵以主機為根的藍牙轉送樹。每台手機保有一條上游鏈路，最多三條下游鏈路，離主機最多四跳。驗證過的上游祖先路徑需排除本機及重複 ID，以防建立循環。各分支送出席位名單，由主機發放總數不超過 15 位加入者的許可，再逐層分發。分支中斷時撤回原路徑席位，下游各自重連。中繼只在有合法藍牙上游時提供下游轉送。此版本由單一主機管理房間，主機換手及原廠對講網路橋接仍在研究範圍。
 
 **待實測。** Bluetooth Classic 資料與 HFP／LE Audio 同時工作時的相容性、連線距離、真實延遲、射頻互擾、斷線復原與鎖屏續航均需實機紀錄。
 
@@ -35,7 +35,7 @@
 | Local-only Hotspot | Android 可保留由 App 啟動的本地熱點。熱點客戶端需加入本地 Wi-Fi。 | 客戶端由系統 Wi-Fi 設定加入，以閘道 IPv4 連線。可識別 Wi-Fi 路由時，訊號 socket 使用該 `Network.socketFactory`。P2P 介面若未以 `Network` 公開，由 OS 路由處理。離線 PeerConnection 省略網際網路 ICE 伺服器，trickle ICE 限私有 IPv4 host 候選。 [Local-only Hotspot](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot) · [Network](https://developer.android.com/reference/android/net/Network) |
 | Wi-Fi Aware | 裝置功能、目前可用狀態、附加、探索與資料連線是不同階段。可用性可能受其他 Wi-Fi 模式影響。 | 目前探針辨識能力、嘗試附加並快照可見網路。兩端 publish/subscribe、以 `WifiAwareNetworkSpecifier` 建鏈、個別 socket 綁網與媒體路徑仍須驗證。網路快照只說明 Android 可見狀態。 [Wi-Fi Aware](https://developer.android.com/develop/connectivity/wifi/wifi-aware) |
 | 原生耳機對講 | Android 的 `BluetoothHeadset` 公開介面是 HSP／HFP 的代理。GATT 提供服務及特徵值，RFCOMM 需雙端支援對應服務。Sena 以 HFP 相容性說明 Universal Intercom 配對。 | 對講本身的控制、群組編組、原生對講收音／下行和與手機通話混音，均視型號及廠商接口而定。保留能力種類，正式通話使用 Android 支援的耳機通話路由。 [Android Bluetooth Profiles](https://developer.android.com/develop/connectivity/bluetooth/profiles) · [Android GATT](https://developer.android.com/develop/connectivity/bluetooth/ble/connect-gatt-server) · [Android RFCOMM](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices) · [Sena](https://community.sena.com/hc/en-us/articles/33939972570132-Universal-Intercom) · [Cardo](https://cardosystems.com/pages/support/spirit) |
-| 手機多跳 Mesh | Babel 規範描述具迴圈防護的動態路由機制。Android `Network` 公開介面提供應用程式 socket 綁定。 | 先用三支已持有的手機驗證中間節點能同時維持兩段鏈路，再評估使用者空間的路由通告與轉送。測試應包括訊息 TTL、來源與序列去重、路由逾時與震盪、漫遊、節點失聯和群組金鑰輪替。保留為研究路徑。 [RFC 8966](https://www.rfc-editor.org/rfc/rfc8966) · [Network](https://developer.android.com/reference/android/net/Network) |
+| 研究中的 Wi-Fi 多跳 Mesh | Babel 規範描述具迴圈防護的動態路由機制。Android `Network` 公開介面提供應用程式 socket 綁定。 | 先用三支已持有的手機驗證中間節點能同時維持兩段鏈路，再評估使用者空間的路由通告與轉送。測試應包括訊息 TTL、來源與序列去重、路由逾時與震盪、漫遊、節點失聯和群組金鑰輪替。保留為研究路徑。 [RFC 8966](https://www.rfc-editor.org/rfc/rfc8966) · [Network](https://developer.android.com/reference/android/net/Network) |
 
 ## 既有 Wi-Fi／WebRTC 音軌模式的房間、加密與故障轉移
 

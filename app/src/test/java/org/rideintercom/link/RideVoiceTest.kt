@@ -11,19 +11,6 @@ import javax.crypto.Cipher
 import kotlin.math.sin
 
 class RideVoiceTest {
-    @Test fun gatewayUsesOnePathPerRiderAndPrefersRecentBluetooth() {
-        val routes = listOf(
-            RideRoute("net-a", "rider-a", RidePath.INTERNET, 1_000),
-            RideRoute("bt-a", "rider-a", RidePath.BLUETOOTH, null),
-            RideRoute("net-b", "rider-b", RidePath.INTERNET, 1_000),
-        )
-        assertEquals(listOf("net-a", "net-b"), preferredRideRoutes(routes, true, 1_000))
-        val recovered = routes.map { if (it.id == "bt-a") it.copy(lastFrame = 2_000) else it }
-        assertEquals(listOf("bt-a", "net-b"), preferredRideRoutes(recovered, true, 2_000))
-        assertEquals(listOf("net-a", "net-b"), preferredRideRoutes(recovered, true, 3_000))
-        assertEquals(listOf("bt-a"), preferredRideRoutes(routes, false, 1_000))
-    }
-
     @Test fun eachReceiverHearsOnlyOtherRiders() {
         val mic = ShortArray(RIDE_SAMPLES) { 500 }
         val near = ShortArray(RIDE_SAMPLES) { 1_200 }

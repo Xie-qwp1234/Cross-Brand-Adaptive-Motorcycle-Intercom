@@ -81,25 +81,8 @@ internal class RideReceiveBuffer {
     }
 
     fun poll(): ShortArray? = frames.removeFirstOrNull()
+
+    fun clearQueued() { frames.clear() }
 }
 
 internal enum class RidePath { BLUETOOTH, INTERNET }
-
-internal data class RideRoute(val id: String, val rider: String, val path: RidePath, val lastFrame: Long?)
-
-/**
- * A gateway keeps the old route until the guest starts sending on the new one.
- * A joining phone only has one host, and prefers an authenticated Bluetooth link.
- */
-internal fun preferredRideRoutes(routes: List<RideRoute>, host: Boolean, now: Long): List<String> {
-    if (!host) {
-        val chosen = routes.firstOrNull { it.path == RidePath.BLUETOOTH } ?: routes.firstOrNull()
-        return listOfNotNull(chosen?.id)
-    }
-    return routes.groupBy { it.rider }.values.mapNotNull { group ->
-        val radio = group.firstOrNull { it.path == RidePath.BLUETOOTH }
-        val internet = group.firstOrNull { it.path == RidePath.INTERNET }
-        val fresh = radio?.lastFrame?.let { now - it <= 750 } == true
-        (if (fresh || internet == null) radio else internet)?.id
-    }
-}

@@ -180,7 +180,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 ModePicker(mode) { mode = it; error = null }
                 if (mode != SessionMode.PROBE) {
-                    if (mode.rideRoom) Text("附近騎士先將手機彼此配對。遠方騎士使用相同的網路訊號端點。")
+                    if (mode.rideRoom) Text("附近騎士先配對主機或已加入的中繼手機。遠方騎士使用相同的網路訊號端點。")
                     Field(invite, { invite = it }, "房間邀請碼", secret = true)
                     if (mode != SessionMode.RIDE_JOIN) {
                         TextButton(onClick = { invite = Invitation.create().code() }) { Text("產生新邀請碼") }
@@ -317,7 +317,7 @@ private fun CallDetails(state: IntercomState) {
     state.signalingPath?.let { path ->
         val label = when (path) {
             "INTERNET" -> "網際網路"
-            "BLUETOOTH" -> "藍牙直連"
+            "BLUETOOTH" -> "藍牙 Mesh"
             "HYBRID" -> "藍牙＋網際網路"
             "WIFI_DIRECT" -> "Wi-Fi Direct"
             "HOTSPOT" -> "手機熱點"
