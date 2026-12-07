@@ -18,6 +18,7 @@ services:
     restart: unless-stopped
     environment:
       RIDE_PUBLIC_HOST: ${RIDE_PUBLIC_HOST}
+      NO_PROXY: relay,localhost,127.0.0.1
     ports:
       - "80:80"
       - "443:443"
