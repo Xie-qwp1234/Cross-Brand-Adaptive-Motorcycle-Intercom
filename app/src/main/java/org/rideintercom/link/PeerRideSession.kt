@@ -342,9 +342,10 @@ internal class PeerRideSession(
         val online = neighbors.values.any { it.path == RidePath.INTERNET }
         SessionStatus.update { state ->
             state.copy(
-                message = if (riders.isEmpty()) "等待附近或網路騎士加入" else "無主機騎行房間 · ${riders.size + 1} 人",
+                message = if (riders.isEmpty()) "等待附近或網路騎士加入" else "騎行房間 · ${riders.size + 1} 人",
                 directDevices = bondedDevices(), localPeerCount = riders.size,
-                localDetails = listOfNotNull(radioNote, internetNote, mediaDiagnostics()).joinToString("\n").ifBlank { null },
+                internetStatus = internetNote,
+                localDetails = listOfNotNull(radioNote, mediaDiagnostics()).joinToString("\n").ifBlank { null },
                 signalingPath = when {
                     radio && online -> "HYBRID"
                     radio -> "BLUETOOTH"

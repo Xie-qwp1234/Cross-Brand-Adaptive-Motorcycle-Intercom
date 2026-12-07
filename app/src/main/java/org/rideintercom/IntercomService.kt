@@ -112,16 +112,23 @@ class IntercomService : Service() {
     private suspend fun startCall(intent: Intent, mode: SessionMode) {
         val code = intent.getStringExtra("code").orEmpty()
         val invite = Invitation.parse(code)
+        SessionStatus.update { it.copy(invitation = invite.code()) }
+        if (mode == SessionMode.PEER_MESH) {
+            val network = BuildConfig.HOSTED_SIGNAL_URL.takeIf(String::isNotBlank)?.let {
+                CallConfig(invite, listOf(Endpoint(TransportKind.INTERNET, it)), emptyList(), hosted = true)
+            }
+            ride = PeerRideSession(this, scope, invite, network, ::stopSession)
+            ride?.start()
+            return
+        }
         val internet = intent.getStringExtra("internet").orEmpty().trim().takeIf { it.isNotEmpty() }
             ?.let { Endpoint(TransportKind.INTERNET, it) }
         val iceServers = CallConfig.iceServers(intent.getStringExtra("stun").orEmpty().trim(),
             intent.getStringExtra("turn").orEmpty().trim(), intent.getStringExtra("turnUser").orEmpty(),
             intent.getStringExtra("turnPassword").orEmpty())
-        SessionStatus.update { it.copy(invitation = invite.code()) }
         if (mode.rideRoom) {
             val network = internet?.let { CallConfig(invite, listOf(it), iceServers) }
-            ride = if (mode == SessionMode.PEER_MESH) PeerRideSession(this, scope, invite, network, ::stopSession)
-                else HybridRideSession(this, scope, invite, mode == SessionMode.RIDE_HOST, network, ::stopSession)
+            ride = HybridRideSession(this, scope, invite, mode == SessionMode.RIDE_HOST, network, ::stopSession)
             ride?.start()
             return
         }

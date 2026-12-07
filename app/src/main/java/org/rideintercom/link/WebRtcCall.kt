@@ -82,6 +82,7 @@ internal class WebRtcCall(
     private var deadline: Job? = null
     private var monitor: Job? = null
     private var joinedAt: Long? = null
+    private var hostedIce = emptyList<PeerConnection.IceServer>()
     private var self = ""
     private var closed = false
     private var weakWindows = 0
@@ -207,10 +208,12 @@ internal class WebRtcCall(
             "joined" -> if (joinedAt == null) {
                 deadline?.cancel()
                 joinedAt = SystemClock.elapsedRealtime()
+                applyHostedIce(wire)
                 if (rideData == null) SessionStatus.update { it.copy(message = "已加入房間，等待通話對象") }
                 else rideData.status("網路訊號已連線")
                 hello("*")
             }
+            "ice_config" -> if (joinedAt != null) applyHostedIce(wire)
             "error" -> if (wire.optString("code") == "room_full") retry("訊號房間已滿")
             "left" -> {
                 removePeer(wire.optString("id"))
@@ -267,12 +270,24 @@ internal class WebRtcCall(
         }
     }
 
+    private fun rtcConfig(endpoint: Endpoint) =
+        PeerConnection.RTCConfiguration(
+            if (endpoint.local) emptyList() else if (config.hosted) hostedIce else config.iceServers,
+        ).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN }
+
+    private fun applyHostedIce(wire: JSONObject) {
+        val endpoint = transport?.endpoint ?: return
+        if (!config.hosted || endpoint.local) return
+        val announced = HostedIceServer.parse(wire.optJSONArray("iceServers"))
+        if (announced.isEmpty()) return
+        hostedIce = announced.map { it.native() }
+        peers.values.forEach { it.connection.setConfiguration(rtcConfig(endpoint)) }
+    }
+
     private fun createPeer(id: String): Peer? {
         val rtc = factory ?: return null
         val endpoint = transport?.endpoint ?: return null
-        val pcConfig = PeerConnection.RTCConfiguration(if (endpoint.local) emptyList() else config.iceServers).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-        }
+        val pcConfig = rtcConfig(endpoint)
         val generation = self
         val pc = rtc.createPeerConnection(pcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -574,6 +589,7 @@ internal class WebRtcCall(
     private fun disconnect() {
         deadline?.cancel()
         joinedAt = null
+        hostedIce = emptyList()
         transport?.close()
         transport = null
         peers.keys.toList().forEach(::removePeer)

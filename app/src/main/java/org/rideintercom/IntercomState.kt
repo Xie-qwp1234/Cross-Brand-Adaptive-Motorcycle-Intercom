@@ -35,6 +35,7 @@ data class IntercomState(
     val muted: Boolean = false,
     val peers: List<PeerQuality> = emptyList(),
     val localDetails: String? = null,
+    val internetStatus: String? = null,
     val directDevices: List<DirectDevice> = emptyList(),
     val rideInternetAvailable: Boolean = false,
     val invitation: String? = null,

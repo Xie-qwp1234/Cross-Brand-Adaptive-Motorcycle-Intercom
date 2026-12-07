@@ -6,6 +6,7 @@ internal data class CallConfig(
     val invitation: Invitation,
     val endpoints: List<Endpoint>,
     val iceServers: List<PeerConnection.IceServer>,
+    val hosted: Boolean = false,
 ) {
     init { require(endpoints.isNotEmpty()) }
 

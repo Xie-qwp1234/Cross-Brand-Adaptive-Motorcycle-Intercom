@@ -1,0 +1,64 @@
+services:
+  relay:
+    build:
+      context: ..
+    restart: unless-stopped
+    environment:
+      STUN_URLS: stun:${RIDE_PUBLIC_HOST:?Set the service DNS name}:3478
+      TURN_URLS: turn:${RIDE_PUBLIC_HOST}:3478?transport=udp,turn:${RIDE_PUBLIC_HOST}:3478?transport=tcp
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set a randomly generated TURN shared secret}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      RIDE_PUBLIC_HOST: ${RIDE_PUBLIC_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      relay:
+        condition: service_healthy
+
+  turn:
+    image: coturn/coturn:4.6.3
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - "-n"
+      - --realm=${RIDE_PUBLIC_HOST}
+      - --listening-ip=${TURN_RELAY_IP:?Set the Linux host IPv4 address}
+      - --relay-ip=${TURN_RELAY_IP}
+      - --external-ip=${TURN_EXTERNAL_IP:?Set the public IPv4 address or PUBLIC/PRIVATE}
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49259
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SHARED_SECRET}
+      - --fingerprint
+      - --no-tls
+      - --no-dtls
+      - --no-cli
+      - --no-multicast-peers
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --user-quota=8
+      - --total-quota=80
+      - --log-file=stdout
+
+volumes:
+  caddy_data:
+  caddy_config:

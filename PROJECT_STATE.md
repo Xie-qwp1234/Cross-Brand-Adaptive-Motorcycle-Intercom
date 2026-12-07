@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 統一房間與營運服務 · 0.6.0
+
+- App 首頁只有建立及加入房間流程。藍牙優先與 WebRTC 備援沿用無主機 Mesh，WSS 由發行版本內建，STUN／TURN 由服務下發。
+- 已提供 HTTPS 訊號及 coturn 部署設定。公開營運網址、正式發行和實機跨網路通話待部署或實測。
+
 ## Issue #2 音訊與網路稽核 · 0.5.1
 
 | 證據 | 範圍 |

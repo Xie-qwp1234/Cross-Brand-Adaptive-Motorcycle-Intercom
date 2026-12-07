@@ -1,13 +1,14 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
+import { hostedIce } from "./hosted-ice.mjs";
 
 const id = /^[A-Za-z0-9_-]{22}$/;
 const nonce = /^[A-Za-z0-9_-]{16}$/;
 const body = /^[A-Za-z0-9_-]{22,32767}$/;
 const maxMessage = 32768;
 
-export function createRelay() {
+export function createRelay({ iceFor = hostedIce({}) } = {}) {
     const server = createServer((request, response) => {
         response.writeHead(request.url === "/health" ? 200 : 404);
         response.end();
@@ -29,6 +30,12 @@ export function createRelay() {
         socket.send(JSON.stringify(event));
     }
 
+    function sendIce(socket, member, type) {
+        const config = member.profile === "ride" ? iceFor(member.id) : { iceServers: [] };
+        member.iceExpiresAt = config.expiresAtMs;
+        send(socket, config.iceServers.length ? { type, iceServers: config.iceServers } : { type });
+    }
+
     sockets.on("connection", (socket) => {
         if (sockets.clients.size > 256) {
             socket.close(1008, "server full");
@@ -47,6 +54,10 @@ export function createRelay() {
             }
             alive = false;
             socket.ping();
+            const member = members.get(socket);
+            if (member?.iceExpiresAt && member.iceExpiresAt - Date.now() < 5 * 60_000) {
+                sendIce(socket, member, "ice_config");
+            }
         }, 15000);
         socket.on("pong", () => { alive = true; });
         socket.on("error", () => socket.terminate());
@@ -83,9 +94,10 @@ export function createRelay() {
                     send(socket, { type: "error", code: "room_full" });
                     return;
                 }
-                members.set(socket, { room: roomKey, id: peerId, profile });
+                const member = { room: roomKey, id: peerId, profile };
+                members.set(socket, member);
                 clearTimeout(joinTimeout);
-                send(socket, { type: "joined" });
+                sendIce(socket, member, "joined");
                 return;
             }
 
@@ -118,5 +130,7 @@ export function createRelay() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const port = Number(process.env.PORT ?? 8765);
-    createRelay().listen(port, "127.0.0.1", () => console.log(`Signal relay listening on loopback port ${port}`));
+    const bind = process.env.SIGNAL_BIND_HOST ?? "127.0.0.1";
+    createRelay({ iceFor: hostedIce(process.env) }).listen(port, bind,
+        () => console.log(`Signal relay listening on port ${port}`));
 }
