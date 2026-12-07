@@ -15,12 +15,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -38,8 +41,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xFF101514), surface = Color(0xFF19211E),
                 onSurface = Color(0xFFE9EEE9), onSurfaceVariant = Color(0xFFBBC8BF),
             )) {
-                Surface { RidingRooms() }
+                Surface(Modifier.fillMaxSize()) { RidingRooms() }
             }
         }
     }
@@ -111,54 +116,70 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
-            if (state.active) {
-                ActiveRoom(state)
-            } else {
-                if (state.message != "待機") Text(state.message)
-                Text("建立或加入同一個房間，App 會自動選擇附近藍牙或網路。")
-                if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) Text("此測試版本只開放藍牙通話。")
-                if (joining) {
-                    OutlinedTextField(
-                        value = invitation,
-                        onValueChange = { invitation = it; message = null },
-                        label = { Text("房間邀請碼") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = { openRoom(invitation) },
-                        enabled = invitation.isNotBlank() && pendingCode == null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("加入房間") }
-                    TextButton(onClick = { joining = false; invitation = ""; message = null },
-                        enabled = pendingCode == null) { Text("返回") }
+            val actionsInRow = roomActionsInRow(
+                (minOf(maxWidth, 640.dp) - 44.dp).value,
+                LocalDensity.current.fontScale,
+            )
+            Column(
+                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
+                if (state.active) {
+                    ActiveRoom(state, actionsInRow)
                 } else {
-                    Button(onClick = { openRoom(Invitation.create().code()) }, enabled = pendingCode == null,
-                        modifier = Modifier.fillMaxWidth()) { Text("建立房間") }
-                    OutlinedButton(onClick = { joining = true; message = null }, enabled = pendingCode == null,
-                        modifier = Modifier.fillMaxWidth()) { Text("加入房間") }
-                }
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = {
-                    runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                        .onFailure { message = "請從 Android 設定配對耳機與手機" }
-                }) {
-                    Text("配對耳機與附近手機")
+                    if (state.message != "待機") Text(state.message)
+                    Text("建立或加入同一個房間，App 會自動選擇附近藍牙或網路。")
+                    if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) Text("此測試版本只開放藍牙通話。")
+                    if (joining) {
+                        OutlinedTextField(
+                            value = invitation,
+                            onValueChange = { invitation = it; message = null },
+                            label = { Text("房間邀請碼") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = { openRoom(invitation) },
+                            enabled = invitation.isNotBlank() && pendingCode == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("加入房間") }
+                        TextButton(onClick = { joining = false; invitation = ""; message = null },
+                            enabled = pendingCode == null) { Text("返回") }
+                    } else {
+                        RoomActions(
+                            inRow = actionsInRow,
+                            first = { modifier ->
+                                Button(onClick = { openRoom(Invitation.create().code()) },
+                                    enabled = pendingCode == null, modifier = modifier) { Text("建立房間") }
+                            },
+                            second = { modifier ->
+                                OutlinedButton(onClick = { joining = true; message = null },
+                                    enabled = pendingCode == null, modifier = modifier) { Text("加入房間") }
+                            },
+                        )
+                    }
+                    message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = {
+                        runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                            .onFailure { message = "請從 Android 設定配對耳機與手機" }
+                    }) {
+                        Text("配對耳機與附近手機")
+                    }
                 }
             }
         }
     }
 
     @Composable
-    private fun ActiveRoom(state: IntercomState) {
-        Card {
+    private fun ActiveRoom(state: IntercomState, actionsInRow: Boolean) {
+        Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(state.message, color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.titleMedium)
@@ -181,12 +202,17 @@ class MainActivity : ComponentActivity() {
         state.invitation?.let { code ->
             OutlinedButton(onClick = { copyInvitation(code) }) { Text("複製邀請碼") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { control(IntercomService.STOP) }) { Text("離開房間") }
-            OutlinedButton(onClick = { control(IntercomService.MUTE) }) {
-                Text(if (state.muted) "取消靜音" else "麥克風靜音")
-            }
-        }
+        RoomActions(
+            inRow = actionsInRow,
+            first = { modifier ->
+                Button(onClick = { control(IntercomService.STOP) }, modifier = modifier) { Text("離開房間") }
+            },
+            second = { modifier ->
+                OutlinedButton(onClick = { control(IntercomService.MUTE) }, modifier = modifier) {
+                    Text(if (state.muted) "取消靜音" else "麥克風靜音")
+                }
+            },
+        )
         if (BuildConfig.DEBUG) state.localDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 
@@ -200,5 +226,27 @@ class MainActivity : ComponentActivity() {
 
     private fun control(action: String) {
         startService(Intent(this, IntercomService::class.java).setAction(action))
+    }
+}
+
+internal fun roomActionsInRow(widthDp: Float, fontScale: Float): Boolean =
+    widthDp >= 420f * fontScale.coerceAtLeast(1f)
+
+@Composable
+private fun RoomActions(
+    inRow: Boolean,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    if (inRow) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
+        }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
+        }
     }
 }

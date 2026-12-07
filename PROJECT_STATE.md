@@ -2,6 +2,12 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 專案基礎規範
+
+- Git 納入 LF、EditorConfig 與忽略規則。CI 檢查換行、Node 格式與語法，並執行 Android 和 Node 測試。
+- 已新增 Dependabot 定期版本更新設定。GitHub 連接器的分支保護及安全警示管理請求回覆 403，已提供可匯入的 main 保護規則。
+- 房間操作依視窗寬度與字體縮放在直排、並排間切換。已加入 JVM 斷點測試。Android 實機的畫面、鍵盤及觸控操作待測。
+
 ## 統一房間與營運服務 · 0.6.0
 
 - App 首頁只有建立及加入房間流程。藍牙優先與 WebRTC 備援沿用無主機 Mesh，WSS 由發行版本內建，STUN／TURN 由服務下發。

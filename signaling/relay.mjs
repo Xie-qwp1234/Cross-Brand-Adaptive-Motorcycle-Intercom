@@ -31,9 +31,15 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
     }
 
     function sendIce(socket, member, type) {
-        const config = member.profile === "ride" ? iceFor(member.id) : { iceServers: [] };
+        const config =
+            member.profile === "ride" ? iceFor(member.id) : { iceServers: [] };
         member.iceExpiresAt = config.expiresAtMs;
-        send(socket, config.iceServers.length ? { type, iceServers: config.iceServers } : { type });
+        send(
+            socket,
+            config.iceServers.length
+                ? { type, iceServers: config.iceServers }
+                : { type },
+        );
     }
 
     sockets.on("connection", (socket) => {
@@ -55,11 +61,16 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
             alive = false;
             socket.ping();
             const member = members.get(socket);
-            if (member?.iceExpiresAt && member.iceExpiresAt - Date.now() < 5 * 60_000) {
+            if (
+                member?.iceExpiresAt &&
+                member.iceExpiresAt - Date.now() < 5 * 60_000
+            ) {
                 sendIce(socket, member, "ice_config");
             }
         }, 15000);
-        socket.on("pong", () => { alive = true; });
+        socket.on("pong", () => {
+            alive = true;
+        });
         socket.on("error", () => socket.terminate());
 
         socket.on("message", (buffer, binary) => {
@@ -67,7 +78,9 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
                 rateStart = Date.now();
                 frames = 0;
             }
-            if (++frames > (members.get(socket)?.profile === "ride" ? 720 : 180)) {
+            if (
+                ++frames > (members.get(socket)?.profile === "ride" ? 720 : 180)
+            ) {
                 socket.close(1008, "rate limit");
                 return;
             }
@@ -80,12 +93,20 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
             }
             if (event?.type === "join" && !members.has(socket)) {
                 const { room, id: peerId, profile = "legacy" } = event;
-                if (!["legacy", "ride"].includes(profile) || typeof room !== "string" || !id.test(room) || typeof peerId !== "string" || !id.test(peerId)) {
+                if (
+                    !["legacy", "ride"].includes(profile) ||
+                    typeof room !== "string" ||
+                    !id.test(room) ||
+                    typeof peerId !== "string" ||
+                    !id.test(peerId)
+                ) {
                     socket.close(1008, "invalid join");
                     return;
                 }
                 const roomKey = `${profile}:${room}`;
-                const sameRoom = [...members.values()].filter((member) => member.room === roomKey);
+                const sameRoom = [...members.values()].filter(
+                    (member) => member.room === roomKey,
+                );
                 if (sameRoom.some((member) => member.id === peerId)) {
                     socket.close(1008, "duplicate id");
                     return;
@@ -104,11 +125,29 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
             const member = members.get(socket);
             if (!member || event?.type !== "signal") return;
             const { from, to, nonce: iv, body: sealed } = event;
-            if (from !== member.id || typeof to !== "string" || (to !== "*" && !id.test(to)) ||
-                typeof iv !== "string" || !nonce.test(iv) || typeof sealed !== "string" || !body.test(sealed)) return;
+            if (
+                from !== member.id ||
+                typeof to !== "string" ||
+                (to !== "*" && !id.test(to)) ||
+                typeof iv !== "string" ||
+                !nonce.test(iv) ||
+                typeof sealed !== "string" ||
+                !body.test(sealed)
+            )
+                return;
             for (const [other, destination] of members) {
-                if (other !== socket && destination.room === member.room && (to === "*" || to === destination.id)) {
-                    send(other, { type: "signal", from, to, nonce: iv, body: sealed });
+                if (
+                    other !== socket &&
+                    destination.room === member.room &&
+                    (to === "*" || to === destination.id)
+                ) {
+                    send(other, {
+                        type: "signal",
+                        from,
+                        to,
+                        nonce: iv,
+                        body: sealed,
+                    });
                 }
             }
         });
@@ -120,7 +159,8 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
             members.delete(socket);
             if (!member) return;
             for (const [other, destination] of members) {
-                if (destination.room === member.room) send(other, { type: "left", id: member.id });
+                if (destination.room === member.room)
+                    send(other, { type: "left", id: member.id });
             }
         });
     });
@@ -131,6 +171,7 @@ export function createRelay({ iceFor = hostedIce({}) } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const port = Number(process.env.PORT ?? 8765);
     const bind = process.env.SIGNAL_BIND_HOST ?? "127.0.0.1";
-    createRelay({ iceFor: hostedIce(process.env) }).listen(port, bind,
-        () => console.log(`Signal relay listening on port ${port}`));
+    createRelay({ iceFor: hostedIce(process.env) }).listen(port, bind, () =>
+        console.log(`Signal relay listening on port ${port}`),
+    );
 }

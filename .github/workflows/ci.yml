@@ -39,6 +39,9 @@ jobs:
           fi
           test -f "$sdk_root/platforms/android-35/android.jar"
           test -x "$sdk_root/build-tools/35.0.0/aapt2"
+      - name: Verify tracked text files use LF
+        run: |
+          git ls-files --eol | awk '$1 ~ /^i\/(crlf|mixed)$/ { print; failed = 1 } END { exit failed }'
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
       - name: Build, lint and unit test
@@ -85,5 +88,5 @@ jobs:
           cache-dependency-path: signaling/package-lock.json
       - name: Install pinned dependencies
         run: npm ci
-      - name: Test signaling relay
-        run: npm test
+      - name: Verify signaling format, syntax and tests
+        run: npm run check

@@ -3,7 +3,22 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
-  "scripts": { "start": "node relay.mjs", "test": "node --test *.test.mjs" },
-  "dependencies": { "ws": "8.21.0" }
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node relay.mjs",
+    "test": "node --test *.test.mjs",
+    "format": "prettier --write \"*.mjs\" package.json",
+    "format:check": "prettier --check \"*.mjs\" package.json",
+    "lint": "node --check relay.mjs && node --check hosted-ice.mjs",
+    "check": "npm run format:check && npm run lint && npm test"
+  },
+  "dependencies": {
+    "ws": "8.21.0"
+  },
+  "devDependencies": {
+    "prettier": "3.10.2"
+  },
+  "description": "WebSocket signaling and short-lived ICE credentials for Ride Intercom rooms."
 }

@@ -25,6 +25,24 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 APK 由本機除錯金鑰簽署。網際網路中繼使用 Node.js 22+。
 
+## 開發規範
+
+介面支援依可用寬度與系統字體調整操作排列。小視窗或大字體使用直排，較寬視窗並排操作，內文限制最大寬度並可捲動。實機顯示與輸入法驗證仍待測。
+
+每次提交前執行 Android 建置、Lint 與 JVM 測試，並檢查訊號中繼的格式、語法和測試。
+
+```sh
+./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+npm --prefix signaling ci
+npm --prefix signaling run format
+npm --prefix signaling run check
+git diff --cached --check
+```
+
+Git 中的文字檔統一用 LF。Windows Gradle 啟動器 checkout 時使用 CRLF。CI 檢查 Git 中的換行和 Node 格式。Dependabot 依 [.github/dependabot.yml](.github/dependabot.yml) 每週檢查 Gradle、npm、GitHub Actions、Docker 及 Docker Compose。該設定進入預設分支後生效。
+
+GitHub 擁有人可在 [Rulesets 設定](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom/settings/rules) 匯入 [main 保護規則](.github/rulesets/protect-main.json)，要求透過 PR 更新並通過 Android 與 Node 檢查，同時保護分支免於強制推送和刪除。
+
 ## 營運服務
 
 正式版由營運者部署一套服務，再以該 WSS 端點建置 App。TURN 短效憑證由伺服器提供。部署、憑證、埠及發行設定見 [營運服務手冊](signaling/deploy/README.md)。Repository 目前提供服務部署設定，尚未指定公開營運網址。沒有端點的除錯版可測試藍牙房間。
