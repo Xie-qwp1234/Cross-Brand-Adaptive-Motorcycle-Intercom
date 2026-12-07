@@ -29,10 +29,12 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 private val rideServiceUuid = UUID.fromString("21e0c81b-a71d-4edf-96ba-ad91cb651666")
+private val peerMeshUuid = UUID.fromString("ba43e16e-f8d2-45c2-a47e-b4acdc0c1931")
 private const val TAG_BYTES = 16
 
 @SuppressLint("MissingPermission")
-internal class RideBluetooth(context: Context) {
+internal class RideBluetooth(context: Context, distributed: Boolean = false) {
+    private val serviceUuid = if (distributed) peerMeshUuid else rideServiceUuid
     private val adapter: BluetoothAdapter? = if (
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     ) context.getSystemService(BluetoothManager::class.java)?.adapter else null
@@ -48,12 +50,12 @@ internal class RideBluetooth(context: Context) {
         .map { it.address }.sorted()
 
     fun listen(): BluetoothServerSocket = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
-        .listenUsingRfcommWithServiceRecord("Ride Intercom", rideServiceUuid)
+        .listenUsingRfcommWithServiceRecord("Ride Intercom", serviceUuid)
 
     fun socket(address: String): BluetoothSocket {
         val device = active()?.bondedDevices?.firstOrNull { it.address == address }
         return checkNotNull(device) { "請先在 Android 藍牙設定配對主機或中繼手機" }
-            .createRfcommSocketToServiceRecord(rideServiceUuid)
+            .createRfcommSocketToServiceRecord(serviceUuid)
     }
 }
 
@@ -64,12 +66,18 @@ internal class BluetoothVoiceLink(
     private val dialing: Boolean,
     private val riderId: String,
     private val parentPath: List<String>,
+    private val distributed: Boolean = false,
 ) : AutoCloseable {
-    private val packets = Channel<ByteArray>(2, BufferOverflow.DROP_OLDEST)
+    private data class QueuedVoice(val packet: ByteArray, val createdAt: Long = System.nanoTime())
+
+    private val packets = Channel<QueuedVoice>(if (distributed) 32 else 2, BufferOverflow.DROP_OLDEST)
+    private val packetBytes = if (distributed) PEER_MESH_PACKET_BYTES else RIDE_PACKET_BYTES
 
     private val controls = Channel<ByteArray>(Channel.CONFLATED)
 
-    fun send(packet: ByteArray) { packets.trySend(byteArrayOf(MESH_VOICE_TAG) + packet) }
+    fun send(packet: ByteArray) {
+        if (packet.size == packetBytes) packets.trySend(QueuedVoice(byteArrayOf(MESH_VOICE_TAG) + packet))
+    }
     fun roster(riders: List<String>) { controls.trySend(encodeMeshRoster(riders)) }
 
     suspend fun run(
@@ -86,7 +94,8 @@ internal class BluetoothVoiceLink(
         val remote = input.readUTF()
         require(idPattern.matches(remote) && remote != local)
         val proof = invitation.cipher()
-        val hello = JSONObject().put("kind", "ride-rfcomm-mesh/1").put("rider", riderId)
+        val protocol = if (distributed) "ride-peer-rfcomm/1" else "ride-rfcomm-mesh/1"
+        val hello = JSONObject().put("kind", protocol).put("rider", riderId)
             .put("role", if (dialing) "child" else "parent").put("path", JSONArray(parentPath))
         output.writeUTF(proof.seal(local, remote, hello).json().toString())
         output.flush()
@@ -94,11 +103,14 @@ internal class BluetoothVoiceLink(
         check(response?.sender == remote && response.recipient == local) { "房間邀請碼驗證失敗" }
         val identity = checkNotNull(proof.open(response, local)) { "房間邀請碼驗證失敗" }
         val remoteRider = identity.optString("rider")
-        check(identity.optString("kind") == "ride-rfcomm-mesh/1" && idPattern.matches(remoteRider) &&
+        check(identity.optString("kind") == protocol && idPattern.matches(remoteRider) &&
             remoteRider != riderId && identity.optString("role") == (if (dialing) "parent" else "child"))
         val announced = identity.getJSONArray("path")
         check(announced.length() <= MAX_BLUETOOTH_HOPS)
-        val localPath = if (dialing) {
+        val localPath = if (distributed) {
+            check(announced.length() == 0)
+            emptyList()
+        } else if (dialing) {
             val path = List(announced.length()) { announced.getString(it) }
             check(path.lastOrNull() == remoteRider)
             checkNotNull(extendMeshPath(path, riderId))
@@ -121,11 +133,12 @@ internal class BluetoothVoiceLink(
         val writer = launch(Dispatchers.IO) {
             try {
                 while (true) {
-                    val packet = select<ByteArray?> {
-                        controls.onReceiveCatching { it.getOrNull() }
+                    val packet = select<QueuedVoice?> {
+                        controls.onReceiveCatching { it.getOrNull()?.let(::QueuedVoice) }
                         packets.onReceiveCatching { it.getOrNull() }
                     } ?: break
-                    val encrypted = outgoing.process(Cipher.ENCRYPT_MODE, packet)
+                    if (System.nanoTime() - packet.createdAt > 200_000_000) continue
+                    val encrypted = outgoing.process(Cipher.ENCRYPT_MODE, packet.packet)
                     output.writeShort(encrypted.size)
                     output.write(encrypted)
                     output.flush()
@@ -141,7 +154,7 @@ internal class BluetoothVoiceLink(
                 val ciphertext = ByteArray(size).also(input::readFully)
                 val frame = incoming.process(Cipher.DECRYPT_MODE, ciphertext)
                 when (frame.first()) {
-                    MESH_VOICE_TAG -> if (frame.size == RIDE_PACKET_BYTES + 1) {
+                    MESH_VOICE_TAG -> if (frame.size == packetBytes + 1) {
                         onPacket(frame.copyOfRange(1, frame.size))
                     }
                     MESH_ROSTER_TAG -> decodeMeshRoster(frame)?.let(onRoster)

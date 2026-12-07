@@ -27,9 +27,12 @@ internal class Invitation private constructor(val room: String, private val secr
     fun code(): String = "$room.$secret"
     fun cipher(): RoomCipher = RoomCipher(room, decoder.decode(secret))
 
-    fun rideSignalingRoom(): String = encoder.encodeToString(
-        MessageDigest.getInstance("SHA-256").digest("ride-data/1|$room".toByteArray()).copyOf(16),
-    )
+    fun rideSignalingRoom(distributed: Boolean = false): String {
+        val scheme = if (distributed) "ride-peer/1" else "ride-data/1"
+        return encoder.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest("$scheme|$room".toByteArray()).copyOf(16),
+        )
+    }
 
     fun bluetoothKey(from: String, to: String): SecretKeySpec {
         val bytes = Mac.getInstance("HmacSHA256").apply {

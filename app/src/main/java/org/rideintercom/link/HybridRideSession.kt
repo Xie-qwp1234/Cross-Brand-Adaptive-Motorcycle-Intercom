@@ -28,7 +28,7 @@ internal class HybridRideSession(
     private val host: Boolean,
     private val network: CallConfig?,
     private val onFailure: (String) -> Unit,
-) : AutoCloseable {
+) : RideSession {
     private class Member(val rider: String, val path: RidePath, val send: (ByteArray) -> Unit) {
         val buffer = RideReceiveBuffer()
         val encoder = RideEncoder()
@@ -70,9 +70,9 @@ internal class HybridRideSession(
     private var pump: Job? = null
     private var acceptJob: Job? = null
     private var radioJob: Job? = null
-    var muted = false
+    override var muted = false
 
-    fun start() {
+    override fun start() {
         audio.start()
         pump = scope.launch {
             try {
@@ -147,7 +147,7 @@ internal class HybridRideSession(
         }
     }
 
-    fun selectBluetooth(address: String) {
+    override fun selectBluetooth(address: String) {
         if (closed || host || address !in bluetooth.bondedDevices().map { it.address }) return
         retry?.cancel()
         guestAddress = address
@@ -156,7 +156,7 @@ internal class HybridRideSession(
         connectBluetooth(address)
     }
 
-    fun selectInternet() {
+    override fun selectInternet() {
         if (closed || host || network == null) return
         retry?.cancel()
         guestAddress = null

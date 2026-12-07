@@ -16,3 +16,4 @@ RIDE_HYBRID_4,待實測,,,,,,,,,,,,,,4,BLUETOOTH+INTERNET,至少一位藍牙端�
 RIDE_MOVE_3,待實測,,,,,,,,,,,,,,3,BLUETOOTH↔INTERNET,主機與加入者可上網,,,,,,待填,離開／回到藍牙範圍；記錄中斷、復聲與重複播放
 RIDE_MESH_3,待實測,,,,,,,,,,,,,,3,BLUETOOTH_MESH,A 到 C 經 B；只啟用藍牙,,,,,,待填,雙向語音、兩跳延遲、兩鏈路與安全帽音訊並行
 RIDE_MESH_16,待實測,,,,,,,,,,,,,,16,BLUETOOTH_MESH,多條藍牙分支與最深四跳,,,,,,待填,滿房席位、主機負載、斷線重連及切換時間
+PEER_MESH_BRIDGE_5,待實測,,,,,,,,,,,,,,5,BLUETOOTH_MESH+INTERNET,僅遠端 A 與 B 或 D 上網,,,,,,待填,A 離開、藍牙群組繼續對講、遠端橋接換路與雙向延遲

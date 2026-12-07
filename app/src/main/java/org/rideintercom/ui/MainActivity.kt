@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Intercom() {
         val state by SessionStatus.state.collectAsStateWithLifecycle()
-        var mode by remember { mutableStateOf(SessionMode.RIDE_HOST) }
+        var mode by remember { mutableStateOf(SessionMode.PEER_MESH) }
         var invite by remember { mutableStateOf("") }
         var internet by remember { mutableStateOf("") }
         var local by remember { mutableStateOf("") }
@@ -180,7 +180,11 @@ class MainActivity : ComponentActivity() {
             } else {
                 ModePicker(mode) { mode = it; error = null }
                 if (mode != SessionMode.PROBE) {
-                    if (mode.rideRoom) Text("附近騎士先配對主機或已加入的中繼手機。遠方騎士使用相同的網路訊號端點。")
+                    if (mode == SessionMode.PEER_MESH) {
+                        Text("每人用同一份邀請碼開始。附近手機先互相配對。需要遠距橋接的手機才需填網路端點。")
+                    } else if (mode.rideRoom) {
+                        Text("附近騎士先配對主機或已加入的中繼手機。遠方騎士使用相同的網路訊號端點。")
+                    }
                     Field(invite, { invite = it }, "房間邀請碼", secret = true)
                     if (mode != SessionMode.RIDE_JOIN) {
                         TextButton(onClick = { invite = Invitation.create().code() }) { Text("產生新邀請碼") }
@@ -271,8 +275,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ModePicker(mode: SessionMode, select: (SessionMode) -> Unit) {
     val modes = mapOf(
-        SessionMode.RIDE_HOST to "建立騎行房間 · 藍牙／網路",
-        SessionMode.RIDE_JOIN to "加入騎行房間 · 藍牙優先",
+        SessionMode.PEER_MESH to "無主機騎行 Mesh · 藍牙／網路",
+        SessionMode.RIDE_HOST to "建立固定主機房間",
+        SessionMode.RIDE_JOIN to "加入固定主機房間",
         SessionMode.PROBE to "耳機音訊驗證",
         SessionMode.INTERNET to "網際網路通話",
         SessionMode.LOCAL_JOIN to "加入離線房間",

@@ -1,6 +1,11 @@
 # 專案狀態
 
-更新日期為 2026-12-06（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
+更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
+
+## 無主機騎行 Mesh · 0.5.0
+
+- 新版預設每支手機自行維持藍牙鄰居，可在騎士離開子網後繼續離線通話。需要遠距時，附近任一已設定 WSS 且可上網的手機可轉送至遠端。
+- 新增 A 離開後 B～E 繼續轉送、A 經 B 或 D 回接，以及多路去重的 JVM 拓撲測試。實體手機的藍牙射頻並行、WebRTC 遠距、鎖屏及 16 人負載仍待驗證。
 
 ## 騎行房間迭代 · 0.4.0
 

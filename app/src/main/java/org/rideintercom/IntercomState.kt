@@ -5,9 +5,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class SessionMode {
-    RIDE_HOST, RIDE_JOIN, PROBE, INTERNET, LOCAL_JOIN, HOTSPOT_HOST, DIRECT_HOST, DIRECT_JOIN;
+    PEER_MESH, RIDE_HOST, RIDE_JOIN, PROBE, INTERNET, LOCAL_JOIN, HOTSPOT_HOST, DIRECT_HOST, DIRECT_JOIN;
 
-    val rideRoom: Boolean get() = this == RIDE_HOST || this == RIDE_JOIN
+    val rideRoom: Boolean get() = this == PEER_MESH || this == RIDE_HOST || this == RIDE_JOIN
 }
 
 data class PeerQuality(

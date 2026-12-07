@@ -25,6 +25,8 @@ import org.rideintercom.audio.CommunicationAudio
 import org.rideintercom.link.CallConfig
 import org.rideintercom.link.Endpoint
 import org.rideintercom.link.HybridRideSession
+import org.rideintercom.link.PeerRideSession
+import org.rideintercom.link.RideSession
 import org.rideintercom.link.Invitation
 import org.rideintercom.link.LocalRelay
 import org.rideintercom.link.LocalWifi
@@ -37,7 +39,7 @@ class IntercomService : Service() {
     private var audio: CommunicationAudio? = null
     private var probe: AudioProbe? = null
     private var call: WebRtcCall? = null
-    private var ride: HybridRideSession? = null
+    private var ride: RideSession? = null
     private var wifi: LocalWifi? = null
     private var relay: LocalRelay? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -118,7 +120,8 @@ class IntercomService : Service() {
         SessionStatus.update { it.copy(invitation = invite.code()) }
         if (mode.rideRoom) {
             val network = internet?.let { CallConfig(invite, listOf(it), iceServers) }
-            ride = HybridRideSession(this, scope, invite, mode == SessionMode.RIDE_HOST, network, ::stopSession)
+            ride = if (mode == SessionMode.PEER_MESH) PeerRideSession(this, scope, invite, network, ::stopSession)
+                else HybridRideSession(this, scope, invite, mode == SessionMode.RIDE_HOST, network, ::stopSession)
             ride?.start()
             return
         }

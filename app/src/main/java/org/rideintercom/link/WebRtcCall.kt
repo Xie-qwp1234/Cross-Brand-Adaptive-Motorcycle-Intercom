@@ -35,6 +35,9 @@ import kotlin.random.Random
 internal interface RideDataRoom {
     val host: Boolean
     val riderId: String
+    val distributed: Boolean get() = false
+    val packetBytes: Int get() = RIDE_PACKET_BYTES
+    val role: String get() = if (distributed) "peer" else if (host) "host" else "guest"
     fun ready(id: String, riderId: String): Boolean
     fun packet(id: String, bytes: ByteArray)
     fun removed(id: String)
@@ -161,8 +164,13 @@ internal class WebRtcCall(
             scope.launch {
                 if (transport !== active || closed) return@launch
                 when (event) {
-                    TransportEvent.Open -> if (!active.send(JSONObject().put("type", "join").put("id", self)
-                            .put("profile", if (rideData == null) "legacy" else "ride").put("room", if (rideData == null) config.invitation.room else config.invitation.rideSignalingRoom()).toString())) retry("無法加入房間")
+                    TransportEvent.Open -> {
+                        val room = if (rideData == null) config.invitation.room
+                            else config.invitation.rideSignalingRoom(rideData.distributed)
+                        val join = JSONObject().put("type", "join").put("id", self)
+                            .put("profile", if (rideData == null) "legacy" else "ride").put("room", room)
+                        if (!active.send(join.toString())) retry("無法加入房間")
+                    }
                     is TransportEvent.Message -> receive(event.text)
                     is TransportEvent.Closed -> retry(event.reason)
                 }
@@ -218,12 +226,12 @@ internal class WebRtcCall(
                     "hello" -> {
                         val data = rideData
                         val rider = payload.optString("rider")
-                        if (data != null && (payload.optString("role") != (if (data.host) "guest" else "host") ||
+                        if (data != null && (payload.optString("role") != (if (data.distributed) "peer" else if (data.host) "guest" else "host") ||
                             !idPattern.matches(rider) || rider == data.riderId)) return
-                        val limit = when (data?.host) {
-                            true -> MAX_RIDE_PARTICIPANTS - 1
-                            false -> 1
-                            null -> MAX_PARTICIPANTS - 1
+                        val limit = when {
+                            data == null -> MAX_PARTICIPANTS - 1
+                            data.distributed || data.host -> MAX_RIDE_PARTICIPANTS - 1
+                            else -> 1
                         }
                         if (peerId in peers || peers.size >= limit) return
                         val peer = createPeer(peerId) ?: return
@@ -275,7 +283,7 @@ internal class WebRtcCall(
             override fun onRemoveStream(stream: MediaStream) = Unit
             override fun onDataChannel(channel: DataChannel) {
                 scope.launch {
-                    if (!closed && generation == self && rideData?.host == false) attachDataChannel(id, channel)
+                    if (!closed && generation == self && rideData != null && peers[id]?.offerer == false) attachDataChannel(id, channel)
                     else channel.dispose()
                 }
             }
@@ -303,7 +311,7 @@ internal class WebRtcCall(
                 }
             }
         }) ?: return null
-        rideData?.let { return Peer(pc, offerer = it.host) }
+        rideData?.let { return Peer(pc, offerer = if (it.distributed) self < id else it.host) }
         val microphone = checkNotNull(track)
         val transceiver = pc.addTransceiver(microphone,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("voice")))
@@ -376,7 +384,7 @@ internal class WebRtcCall(
 
     private fun hello(to: String) {
         val body = JSONObject()
-        rideData?.let { body.put("role", if (it.host) "host" else "guest").put("rider", it.riderId) }
+        rideData?.let { body.put("role", it.role).put("rider", it.riderId) }
         send(to, "hello", body)
     }
 
@@ -402,8 +410,9 @@ internal class WebRtcCall(
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
             override fun onStateChange() { scope.launch { updateState() } }
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (!buffer.binary || buffer.data.remaining() != RIDE_PACKET_BYTES) return
-                val bytes = ByteArray(RIDE_PACKET_BYTES).also { buffer.data.get(it) }
+                val packetBytes = rideData?.packetBytes ?: return
+                if (!buffer.binary || buffer.data.remaining() != packetBytes) return
+                val bytes = ByteArray(packetBytes).also { buffer.data.get(it) }
                 scope.launch {
                     if (peers[id] === peer && peer.dataReady) rideData?.packet(id, bytes)
                 }
@@ -413,10 +422,12 @@ internal class WebRtcCall(
     }
 
     fun sendRidePacket(id: String, bytes: ByteArray) {
+        val data = rideData ?: return
         val peer = peers[id] ?: return
         val channel = peer.dataChannel ?: return
-        if (peer.dataReady && channel.state() == DataChannel.State.OPEN &&
-            channel.bufferedAmount() < 2L * RIDE_PACKET_BYTES) {
+        val capacity = if (data.distributed) 24 else 2
+        if (bytes.size == data.packetBytes && peer.dataReady && channel.state() == DataChannel.State.OPEN &&
+            channel.bufferedAmount() < capacity.toLong() * data.packetBytes) {
             channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
         }
     }
@@ -448,7 +459,7 @@ internal class WebRtcCall(
                     (!peer.dataReady && now - peer.createdAt > 24_000)
             }.keys.toList()
             stale.forEach(::removePeer)
-            if (!data.host && peers.isEmpty()) hello("*")
+            if (data.distributed || (!data.host && peers.isEmpty())) hello("*")
             return
         }
         if (peers.values.any { peer ->
