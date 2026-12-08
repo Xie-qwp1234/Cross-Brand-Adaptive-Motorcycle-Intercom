@@ -46,7 +46,8 @@ internal class PeerRideSession(
 
     private val self = newId()
     private val router = PeerMeshRouter(self)
-    private val bluetooth = RideBluetooth(context, distributed = true)
+    private val bluetooth = RideBluetooth(context, distributed = true, unpairedService = invitation.unpairedService)
+    private val discovery = invitation.unpairedService?.let { RoomBluetoothDiscovery(context) }
     private val neighbors = linkedMapOf<String, MeshNeighbor>()
     private val radios = linkedMapOf<String, Radio>()
     private data class Incoming(val id: String, val bytes: ByteArray)
@@ -163,6 +164,7 @@ internal class PeerRideSession(
 
     private fun dial(address: String) {
         if (radios.size >= MAX_RIDE_BLUETOOTH_GUESTS || radios.values.any { it.address == address }) return
+        discovery?.stop()
         retryAt[address] = SystemClock.elapsedRealtime() + 8_000
         val socket = runCatching { bluetooth.socket(address) }.getOrElse {
             radioNote = "無法開始藍牙連線。請確認另一台裝置仍已配對。"
@@ -202,10 +204,12 @@ internal class PeerRideSession(
         }, roster = {}, closed = { failure ->
             scope.launch {
                 if (radios[id] !== radio) return@launch
-                if (failure != null) radioNote = when (failure) {
-                    BluetoothLinkFailure.CONNECT -> "無法連上已配對裝置。請確認兩台都開著騎行對講、且彼此在藍牙範圍內。"
-                    BluetoothLinkFailure.ROOM_PROOF -> "無法驗證房間。請由一台重新複製邀請碼，另一台貼上同一份代碼加入。"
-                    BluetoothLinkFailure.HANDSHAKE -> "藍牙連線未完成。請確認兩台已進入同一房間。"
+                if (failure != null && !(failure == BluetoothLinkFailure.CONNECT && discovery != null)) {
+                    radioNote = when (failure) {
+                        BluetoothLinkFailure.CONNECT -> "無法連上已配對裝置。請確認兩台都開著騎行對講、且彼此在藍牙範圍內。"
+                        BluetoothLinkFailure.ROOM_PROOF -> "無法驗證房間。請由一台重新複製邀請碼，另一台貼上同一份代碼加入。"
+                        BluetoothLinkFailure.HANDSHAKE -> "藍牙連線未完成。請確認兩台已進入同一房間。"
+                    }
                 }
                 dropRadio(id)
                 publish(SystemClock.elapsedRealtime())
@@ -295,10 +299,13 @@ internal class PeerRideSession(
         dispatch(router.originate(MeshPacket.presence(self, sequence), neighbors.values, now))
         val name = SessionStatus.state.value.displayName
         dispatch(router.originate(MeshPacket.profile(self, sequence, name), neighbors.values, now))
-        if (radios.size < MAX_RIDE_BLUETOOTH_GUESTS && radios.keys.all { it in neighbors }) {
+        discovery?.tick(now, idle = radios.isEmpty())
+        if (discovery?.scanning != true && radios.size < MAX_RIDE_BLUETOOTH_GUESTS &&
+            radios.keys.all { it in neighbors }) {
             val busy = radios.values.map { it.address }.toSet()
             val addresses = runCatching { bluetooth.bondedPeerAddresses() }.getOrDefault(emptyList())
-            val next = nextBluetoothCandidate(addresses, busy, retryAt, now) { address ->
+            val discovered = discovery?.candidates(now).orEmpty()
+            val next = nextBluetoothCandidate((discovered + addresses).toList(), busy, retryAt, now) { address ->
                 addressHints[address]?.let { router.radioReachable(it, now) } == true
             }
             if (next != null) dial(next)
@@ -366,6 +373,10 @@ internal class PeerRideSession(
             unavailable != null -> unavailable
             radios.isNotEmpty() -> "正在建立藍牙連線，請讓兩台裝置保持在房間內。"
             radioNote != null -> radioNote
+            discovery?.visible == true -> "這台裝置暫時可被附近騎士發現。"
+            discovery?.scanning == true -> "正在搜尋使用同一邀請碼的附近騎士。"
+            discovery?.canScan == false -> "請允許附近裝置權限，讓 App 搜尋其他騎士。"
+            discovery != null -> "等待附近騎士。請讓其中一台開啟「讓附近騎士找到我」。"
             paired.isEmpty() -> "尚未配對裝置。請到 Android 藍牙設定，讓兩台手機或平板互相配對。"
             !synchronized(listenLock) { listener != null } -> "藍牙接聽暫時不可用，正在重試。"
             else -> "確認兩台裝置已互相配對，然後在其中一台選擇對方。"
@@ -400,6 +411,7 @@ internal class PeerRideSession(
         }
         jobs.forEach { it.cancel() }
         listenedSockets.cancel()
+        discovery?.close()
         radios.keys.toList().forEach(::dropRadio)
         rtc?.close()
         audio.close()

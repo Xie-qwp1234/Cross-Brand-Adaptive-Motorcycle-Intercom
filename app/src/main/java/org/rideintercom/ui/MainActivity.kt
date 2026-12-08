@@ -1,6 +1,7 @@
 package org.rideintercom.ui
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -81,6 +82,25 @@ class MainActivity : ComponentActivity() {
         var invitation by remember { mutableStateOf("") }
         var message by remember { mutableStateOf<String?>(null) }
         var pendingCode by rememberSaveable { mutableStateOf<String?>(null) }
+        var makeVisible by rememberSaveable { mutableStateOf(false) }
+        var visibilityError by remember { mutableStateOf(false) }
+
+        val visibility = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            visibilityError = it.resultCode <= 0
+        }
+        fun requestVisibility() {
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+            visibilityError = runCatching { visibility.launch(intent) }.isFailure
+        }
+        LaunchedEffect(state.localPeerId, makeVisible) {
+            if (state.localPeerId != null && makeVisible) {
+                makeVisible = false
+                if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED) {
+                    requestVisibility()
+                }
+            }
+        }
         val profile = remember { getSharedPreferences("rider_profile", MODE_PRIVATE) }
         var riderName by remember { mutableStateOf(profile.getString("display_name", "").orEmpty()) }
         var nameDraft by rememberSaveable { mutableStateOf<String?>(null) }
@@ -115,8 +135,10 @@ class MainActivity : ComponentActivity() {
         }
 
         fun startRoom(code: String) {
+            visibilityError = false
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 message = "需要麥克風權限才能開始"
+                makeVisible = false
                 return
             }
             val intent = Intent(this, IntercomService::class.java).setAction(IntercomService.START)
@@ -125,7 +147,10 @@ class MainActivity : ComponentActivity() {
             runCatching { startForegroundService(intent) }.onSuccess {
                 joining = false
                 invitation = ""
-            }.onFailure { message = "無法啟動通話服務" }
+            }.onFailure {
+                makeVisible = false
+                message = "無法啟動通話服務"
+            }
         }
 
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -134,16 +159,22 @@ class MainActivity : ComponentActivity() {
             if (code != null) startRoom(code)
         }
 
-        fun openRoom(code: String) {
+        fun openRoom(code: String, created: Boolean = false) {
             message = null
             val invite = runCatching { Invitation.parse(code) }.getOrElse {
                 message = "請確認房間邀請碼"
                 return
             }
+            val hasBluetooth = packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+            makeVisible = created && hasBluetooth && invite.unpairedService != null
             val required = buildList {
                 add(Manifest.permission.RECORD_AUDIO)
-                if (packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) {
+                if (hasBluetooth) {
                     add(Manifest.permission.BLUETOOTH_CONNECT)
+                    if (invite.unpairedService != null) {
+                        add(Manifest.permission.BLUETOOTH_SCAN)
+                        add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                    }
                 }
                 if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -168,7 +199,13 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
                 if (state.active) {
-                    ActiveRoom(state, actionsInRow) { nameDraft = riderName }
+                    val canBeFound = remember(state.invitation) {
+                        state.invitation?.let { Invitation.parse(it).unpairedService != null } == true &&
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+                    }
+                    ActiveRoom(state, actionsInRow, editName = { nameDraft = riderName },
+                        makeVisible = if (canBeFound) ::requestVisibility else null,
+                        visibilityError = visibilityError)
                 } else {
                     if (state.message != "待機") Text(state.message)
                     TextButton(onClick = { nameDraft = riderName }) {
@@ -196,7 +233,7 @@ class MainActivity : ComponentActivity() {
                         RoomActions(
                             inRow = actionsInRow,
                             first = { modifier ->
-                                Button(onClick = { openRoom(Invitation.create().code()) },
+                                Button(onClick = { openRoom(Invitation.create().code(), created = true) },
                                     enabled = pendingCode == null, modifier = modifier) { Text("建立房間") }
                             },
                             second = { modifier ->
@@ -217,7 +254,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ActiveRoom(state: IntercomState, actionsInRow: Boolean, editName: () -> Unit) {
+    private fun ActiveRoom(
+        state: IntercomState,
+        actionsInRow: Boolean,
+        editName: () -> Unit,
+        makeVisible: (() -> Unit)?,
+        visibilityError: Boolean,
+    ) {
         var selectPeer by rememberSaveable { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf(false) }
         LaunchedEffect(state.signalingPath) {
@@ -256,7 +299,7 @@ class MainActivity : ComponentActivity() {
                 Text("目前連線 · $path")
                 Text("通話音訊 · ${state.route}")
                 if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) {
-                    Text("此預覽版會透過已配對的手機或平板通話。", style = MaterialTheme.typography.bodySmall)
+                    Text("此預覽版使用附近藍牙。", style = MaterialTheme.typography.bodySmall)
                 }
                 if (state.signalingPath != "INTERNET" && state.signalingPath != "HYBRID") {
                     state.internetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -284,6 +327,12 @@ class MainActivity : ComponentActivity() {
         }
         state.invitation?.let { code ->
             OutlinedButton(onClick = { copyInvitation(code) }) { Text("複製邀請碼") }
+        }
+        makeVisible?.let { requestVisibility ->
+            OutlinedButton(onClick = requestVisibility) { Text("讓附近騎士找到我") }
+            if (visibilityError) {
+                Text("未開啟可見性。請確認藍牙及附近裝置權限後再試。", color = MaterialTheme.colorScheme.error)
+            }
         }
         RoomActions(
             inRow = actionsInRow,

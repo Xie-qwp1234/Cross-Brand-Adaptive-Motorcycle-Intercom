@@ -36,7 +36,11 @@ private val peerMeshUuid = UUID.fromString("66878543-a756-481c-a690-9932f21abea2
 private const val TAG_BYTES = 16
 
 @SuppressLint("MissingPermission")
-internal class RideBluetooth(private val context: Context, distributed: Boolean = false) {
+internal class RideBluetooth(
+    private val context: Context,
+    distributed: Boolean = false,
+    private val unpairedService: UUID? = null,
+) {
     private val serviceUuid = if (distributed) peerMeshUuid else rideServiceUuid
     private fun hasPermission() =
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -48,7 +52,7 @@ internal class RideBluetooth(private val context: Context, distributed: Boolean 
     fun unavailableReason(): String? = when {
         !hasPermission() -> "請在 Android 的 App 權限中允許附近裝置。"
         adapter() == null -> "此裝置無法使用藍牙通話。"
-        active() == null -> "請開啟藍牙並配對另一台手機或平板。"
+        active() == null -> "請開啟藍牙。"
         else -> null
     }
 
@@ -62,11 +66,20 @@ internal class RideBluetooth(private val context: Context, distributed: Boolean 
         mayBeBluetoothPeer(it.bluetoothClass?.majorDeviceClass)
     }.map { it.address }.sorted()
 
-    fun listen(): BluetoothServerSocket = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
-        .listenUsingRfcommWithServiceRecord("Ride Intercom", serviceUuid)
+    fun listen(): BluetoothServerSocket {
+        val radio = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
+        return if (unpairedService == null) radio.listenUsingRfcommWithServiceRecord("Ride Intercom", serviceUuid)
+        else radio.listenUsingInsecureRfcommWithServiceRecord("Ride Intercom", unpairedService)
+    }
 
     fun socket(address: String): BluetoothSocket {
-        val device = active()?.bondedDevices?.firstOrNull { it.address == address }
+        val radio = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
+        if (unpairedService != null) {
+            val paired = radio.bondedDevices.firstOrNull { it.address == address }
+            if (paired != null) return paired.createRfcommSocketToServiceRecord(unpairedService)
+            return radio.getRemoteDevice(address).createInsecureRfcommSocketToServiceRecord(unpairedService)
+        }
+        val device = radio.bondedDevices.firstOrNull { it.address == address }
         return checkNotNull(device) { "請先在 Android 藍牙設定配對主機或中繼手機" }
             .createRfcommSocketToServiceRecord(serviceUuid)
     }

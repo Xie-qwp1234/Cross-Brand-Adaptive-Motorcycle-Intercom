@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 22 碼邀請與免配對探索
+
+- 新房間使用 22 碼邀請與 Android Classic 探索。新流程需要系統的暫時可見確認，可配對備援。新版仍可加入舊房間。
+- JVM 測試檢查固定衍生向量、短碼格式及舊碼加密互通。實機先確認兩台未曾互相配對，再驗證探索、通話、斷線重試及可見性到期。待實測。
+
 ## 加入房間後的藍牙連線
 
 - 使用者畫面顯示兩台各自進房且無對方成員。畫面不足以判定是否已互相配對或射頻連線失敗。
