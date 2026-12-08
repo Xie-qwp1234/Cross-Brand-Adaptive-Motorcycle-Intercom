@@ -8,6 +8,7 @@ internal const val FRAME_MS = 20L
 internal const val PLAYOUT_MAX_AGE_MS = 120L
 internal const val INGRESS_MAX_AGE_MS = 60L
 internal const val RADIO_MAX_AGE_MS = 50L
+internal const val RADIO_STALL_MS = 1_200L
 internal const val PEER_MEDIA_BUDGET_MS = 140
 
 /** 32-bit serial arithmetic. The exact half range has no defined ordering. */

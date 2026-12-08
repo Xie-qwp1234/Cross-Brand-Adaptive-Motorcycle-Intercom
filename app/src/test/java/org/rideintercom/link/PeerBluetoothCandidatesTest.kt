@@ -23,4 +23,15 @@ class PeerBluetoothCandidatesTest {
         assertEquals("first", nextBluetoothCandidate(candidates, setOf("busy"), retryAt, 1_000) { it == "tablet" })
         assertNull(nextBluetoothCandidate(candidates, setOf("first", "tablet", "busy"), retryAt, 1_000) { false })
     }
+
+    @Test fun authenticatedAddressRemainsEligibleAfterUnpairedDiscoveryExpires() {
+        val known = setOf("previous-unpaired")
+        val next = mapOf("previous-unpaired" to 62_000L)
+        assertNull(nextBluetoothCandidate(emptyList(), emptySet(), next, 61_999, known) { false })
+        assertEquals("previous-unpaired", nextBluetoothCandidate(listOf("new"), emptySet(), next, 62_000, known) { false })
+        assertNull(nextBluetoothCandidate(emptyList(), known, next, 62_000, known) { false })
+        assertEquals(1_250L, bluetoothRetryDelay(0, 250))
+        assertEquals(2_250L, bluetoothRetryDelay(1, 250))
+        assertEquals(16_250L, bluetoothRetryDelay(20, 250))
+    }
 }

@@ -9,6 +9,7 @@
 - 每次提交前在 Repository 根目錄跑 `./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest`。在 signaling/ 跑 `npm ci`、`npm run format` 及 `npm run check`。檢查 `git diff --cached --check` 並確認 Git 內沒有 CRLF 或混合換行。
 - 使用分支與 PR 交付，main 由分支保護及 CI 檢查守住。保持 Dependabot 的 Gradle、npm、GitHub Actions、Docker 與 Docker Compose 更新設定。未獲擁有人指示前不自行合併。
 - 變更房間狀態或成員資料時，驗證純藍牙、網路橋接、重複封包與舊版封包的相容性。
+- 媒體與斷線修復需檢查收音序號、播放溢位與已驗證藍牙鄰居的重試。實機音質與恢復時間應單獨記錄。
 - 變更邀請碼需維持舊碼可讀性、房間衍生向量及加密驗證。免配對路徑仍需房間金鑰驗證與媒體加密。
 - 藍牙候選裝置不可只依手機分類。驗證候選輪詢與配對、邀請驗證、範圍問題的提示，避免在常態日誌曝露裝置地址或邀請憑證。
 - 除錯版使用獨立的 Android 套件識別碼。發佈前驗證 APK 簽章、識別碼、最低 SDK 及 ARM64，並標示真機安裝結果。

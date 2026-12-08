@@ -32,9 +32,12 @@ internal class RideEncoder {
 internal object RideVoice {
     fun mix(sources: Collection<ShortArray>): ShortArray {
         if (sources.size == 1) return sources.first()
+        val mixed = sum(sources)
+        val peak = mixed.maxOf { kotlin.math.abs(it) }
+        val limit = Short.MAX_VALUE.toInt()
         return ShortArray(RIDE_SAMPLES) { index ->
-            sources.sumOf { it[index].toInt() }.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                .toShort()
+            val sample = mixed[index]
+            (if (peak > limit) sample.toLong() * limit / peak else sample.toLong()).toShort()
         }
     }
 

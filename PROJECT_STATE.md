@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 音訊與重連修正
+
+- 回報音質破裂及斷線後未重連。程式確認探索紀錄逾期後會漏掉已驗證的免配對騎士，現優先重試原位址。
+- 播放緩衝溢位會重同步，混音採比例縮放，Opus 編碼移出主執行緒。真機破音原因、音質、延遲及斷線恢復仍待確認。
+
 ## 22 碼邀請與免配對探索
 
 - 新房間使用 22 碼邀請與 Android Classic 探索。新流程需要系統的暫時可見確認，可配對備援。新版仍可加入舊房間。

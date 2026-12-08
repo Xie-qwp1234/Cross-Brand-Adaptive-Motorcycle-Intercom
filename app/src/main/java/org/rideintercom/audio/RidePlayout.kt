@@ -51,6 +51,11 @@ internal class RidePlayout {
         if (stream.pending.size > BUFFER_FRAMES) {
             val oldest = oldestSequence(stream.pending)
             stream.pending.remove(oldest)
+            if (stream.next == oldest || stream.next?.let { serialNewer(oldest, it) } == true) {
+                stream.next = oldestSequence(stream.pending)
+                stream.misses = 0
+                stream.decoder.resetState()
+            }
             dropped++
         }
     }

@@ -123,7 +123,7 @@ internal class BluetoothVoiceLink(
     }
     fun writeStalled(): Boolean {
         val started = writingSince
-        return started != 0L && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= 200L
+        return started != 0L && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= RADIO_STALL_MS
     }
 
     fun roster(riders: List<String>) { controls.trySend(encodeMeshRoster(riders)) }

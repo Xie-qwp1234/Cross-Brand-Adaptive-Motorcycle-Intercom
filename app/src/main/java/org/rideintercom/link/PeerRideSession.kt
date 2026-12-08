@@ -51,6 +51,7 @@ internal class PeerRideSession(
     private val neighbors = linkedMapOf<String, MeshNeighbor>()
     private val radios = linkedMapOf<String, Radio>()
     private data class Incoming(val id: String, val bytes: ByteArray)
+    private data class Captured(val sequence: Int, val at: Long, val samples: ShortArray)
 
     private val received = mutableMapOf<String, Long>()
     private val ingress = MediaInbox<Incoming>(48, INGRESS_MAX_AGE_MS, SystemClock::elapsedRealtime)
@@ -62,7 +63,8 @@ internal class PeerRideSession(
     private var retiredSlowWrites = 0L
     private var radioStallResets = 0L
     private val retryAt = mutableMapOf<String, Long>()
-    private val addressHints = mutableMapOf<String, String>()
+    private val addressHints = linkedMapOf<String, String>()
+    private val failedRetries = mutableMapOf<String, Int>()
     private val listenedSockets = Channel<BluetoothSocket>(3, onUndeliveredElement = { runCatching { it.close() } })
     private val listenLock = Any()
     private var listener: BluetoothServerSocket? = null
@@ -74,8 +76,10 @@ internal class PeerRideSession(
     private var presenceSequence = 0
     private val encoder = RideEncoder()
     private val silence = ShortArray(RIDE_SAMPLES)
-    private val capture = Channel<ShortArray>(2, BufferOverflow.DROP_OLDEST)
-    private val audio = RideAudio(scope, { capture.trySend(it) }, playout) { message ->
+    private val capture = Channel<Captured>(2, BufferOverflow.DROP_OLDEST)
+    private val audio = RideAudio(scope, {
+        capture.trySend(Captured(audioSequence++, SystemClock.elapsedRealtime(), it))
+    }, playout) { message ->
         scope.launch { if (!closed) onFailure(message) }
     }
     @Volatile private var closed = false
@@ -166,10 +170,7 @@ internal class PeerRideSession(
         if (radios.size >= MAX_RIDE_BLUETOOTH_GUESTS || radios.values.any { it.address == address }) return
         discovery?.stop()
         retryAt[address] = SystemClock.elapsedRealtime() + 8_000
-        val socket = runCatching { bluetooth.socket(address) }.getOrElse {
-            radioNote = "無法開始藍牙連線。請確認另一台裝置仍已配對。"
-            return
-        }
+        val socket = runCatching { bluetooth.socket(address) }.getOrElse { return }
         attach(socket, dialing = true)
     }
 
@@ -192,7 +193,14 @@ internal class PeerRideSession(
                     if (dialing != preferred || radios[duplicate.link]?.dialing == preferred) return@withContext false
                     dropRadio(duplicate.link)
                 }
+                addressHints.remove(radio.address)
                 addressHints[radio.address] = rider
+                if (addressHints.size > 32) {
+                    val oldest = addressHints.keys.first()
+                    addressHints.remove(oldest)
+                    failedRetries.remove(oldest)
+                }
+                failedRetries.remove(radio.address)
                 radio.lastPacket = SystemClock.elapsedRealtime()
                 neighbors[id] = MeshNeighbor(id, rider, RidePath.BLUETOOTH)
                 radioNote = null
@@ -223,7 +231,13 @@ internal class PeerRideSession(
         retiredRadioDrops += radio.media.queueDrops.get()
         retiredRadioLate += radio.media.lateDrops.get()
         retiredSlowWrites += radio.media.slowWrites.get()
-        retryAt[radio.address] = SystemClock.elapsedRealtime() + Random.nextLong(3_000, 6_001)
+        val now = SystemClock.elapsedRealtime()
+        val address = radio.address
+        retryAt[address] = if (address in addressHints) {
+            val failures = failedRetries[address] ?: 0
+            failedRetries[address] = (failures + 1).coerceAtMost(4)
+            now + bluetoothRetryDelay(failures, Random.nextLong(0, 1_001))
+        } else now + Random.nextLong(3_000, 6_001)
         radio.media.close()
     }
 
@@ -299,16 +313,22 @@ internal class PeerRideSession(
         dispatch(router.originate(MeshPacket.presence(self, sequence), neighbors.values, now))
         val name = SessionStatus.state.value.displayName
         dispatch(router.originate(MeshPacket.profile(self, sequence, name), neighbors.values, now))
-        discovery?.tick(now, idle = radios.isEmpty())
-        if (discovery?.scanning != true && radios.size < MAX_RIDE_BLUETOOTH_GUESTS &&
-            radios.keys.all { it in neighbors }) {
-            val busy = radios.values.map { it.address }.toSet()
-            val addresses = runCatching { bluetooth.bondedPeerAddresses() }.getOrDefault(emptyList())
-            val discovered = discovery?.candidates(now).orEmpty()
-            val next = nextBluetoothCandidate((discovered + addresses).toList(), busy, retryAt, now) { address ->
-                addressHints[address]?.let { router.radioReachable(it, now) } == true
+        val busy = radios.values.map { it.address }.toSet()
+        val paired = runCatching { bluetooth.bondedPeerAddresses() }.getOrDefault(emptyList())
+        val discovered = discovery?.candidates(now).orEmpty()
+        val candidates = (discovered + paired).toList()
+        retryAt.keys.retainAll(addressHints.keys + candidates + busy)
+        val canDial = radios.size < MAX_RIDE_BLUETOOTH_GUESTS && radios.keys.all { it in neighbors }
+        fun reachable(address: String) = addressHints[address]?.let { router.radioReachable(it, now) } == true
+        val known = if (canDial) nextBluetoothCandidate(emptyList(), busy, retryAt, now,
+            known = addressHints.keys, reachable = ::reachable) else null
+        if (known != null) {
+            dial(known)
+        } else {
+            discovery?.tick(now, idle = radios.isEmpty())
+            if (canDial && discovery?.scanning != true) {
+                nextBluetoothCandidate(candidates, busy, retryAt, now, reachable = ::reachable)?.let(::dial)
             }
-            if (next != null) dial(next)
         }
         publish(now)
     }
@@ -317,12 +337,12 @@ internal class PeerRideSession(
         val neighbor = neighbors[id] ?: return
         val now = SystemClock.elapsedRealtime()
         val decoded = MeshPacket.read(bytes) ?: return
+        radios[id]?.lastPacket = now
         val packet = decoded.afterQueue(now - arrival)
         if (packet == null) {
             spentMedia++
             return
         }
-        radios[id]?.lastPacket = now
         val forwards = router.receive(packet, neighbor, neighbors.values, now) ?: return
         if (!packet.presence) {
             received[packet.origin] = (received[packet.origin] ?: 0) + 1
@@ -331,11 +351,18 @@ internal class PeerRideSession(
         dispatch(forwards, now)
     }
 
-    private fun processAudio(mic: ShortArray) {
+    private suspend fun processAudio(frame: Captured) {
         if (neighbors.isEmpty()) return
-        val voice = MeshPacket(self, PEER_MESH_HOPS, crossedInternet = false, presence = false,
-            encoder.encode(audioSequence++, if (muted) silence else mic))
-        dispatch(router.originate(voice, neighbors.values, SystemClock.elapsedRealtime()))
+        val samples = if (muted) silence else frame.samples
+        val encoded = withContext(Dispatchers.Default) { encoder.encode(frame.sequence, samples) }
+        val now = SystemClock.elapsedRealtime()
+        val voice = MeshPacket(self, PEER_MESH_HOPS, crossedInternet = false, presence = false, encoded)
+            .afterQueue(now - frame.at)
+        if (voice == null) {
+            spentMedia++
+            return
+        }
+        dispatch(router.originate(voice, neighbors.values, now), now)
     }
 
     private fun dispatch(forwards: List<MeshForward>, processingStarted: Long = SystemClock.elapsedRealtime()) {
@@ -373,6 +400,7 @@ internal class PeerRideSession(
             unavailable != null -> unavailable
             radios.isNotEmpty() -> "正在建立藍牙連線，請讓兩台裝置保持在房間內。"
             radioNote != null -> radioNote
+            addressHints.isNotEmpty() -> "藍牙已中斷，正在自動重連先前的騎士。"
             discovery?.visible == true -> "這台裝置暫時可被附近騎士發現。"
             discovery?.scanning == true -> "正在搜尋使用同一邀請碼的附近騎士。"
             discovery?.canScan == false -> "請允許附近裝置權限，讓 App 搜尋其他騎士。"
@@ -425,8 +453,12 @@ internal fun nextBluetoothCandidate(
     busy: Set<String>,
     retryAt: Map<String, Long>,
     now: Long,
+    known: Set<String> = emptySet(),
     reachable: (String) -> Boolean,
-): String? = addresses.asSequence()
+): String? = (known + addresses).asSequence()
     .filter { it !in busy && (retryAt[it] ?: 0L) <= now }
-    .sortedWith(compareBy({ reachable(it) }, { retryAt[it] ?: 0L }))
+    .sortedWith(compareBy({ reachable(it) }, { it !in known }, { retryAt[it] ?: 0L }))
     .firstOrNull()
+
+internal fun bluetoothRetryDelay(failures: Int, jitterMs: Long): Long =
+    (1_000L shl failures.coerceIn(0, 4)) + jitterMs
