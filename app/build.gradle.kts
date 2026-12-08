@@ -33,9 +33,15 @@ android {
         applicationId = "org.rideintercom"
         minSdk = 31
         targetSdk = 35
-        versionCode = 8
+        versionCode = 9
         versionName = "0.6.1"
         buildConfigField("String", "HOSTED_SIGNAL_URL", "\"$hostedSignalUrl\"")
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+        }
     }
 
     buildFeatures {

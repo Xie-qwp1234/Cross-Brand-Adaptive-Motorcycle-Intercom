@@ -51,7 +51,9 @@ GitHub 擁有人可在 [Rulesets 設定](https://github.com/Xie-qwp1234/Cross-Br
 
 ## GitHub 發佈
 
-[GitHub Releases](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom/releases) 提供 Android APK。預覽版使用除錯簽章。沒有營運端點的預覽版可用於 Android 12+ 的藍牙房間測試。
+[GitHub Releases](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom/releases) 提供 Android APK。除錯版在桌面顯示為「騎行對講（預覽）」，使用獨立的 Android 套件識別碼，可與先前使用原識別碼的舊版並存，並各自保存設定。GitHub 上的 APK 請從 Release 的 Assets 下載。Android 12+ 的純藍牙預覽版可測試房間功能。
+
+Android 只允許以相同簽章覆蓋安裝同識別碼的 App。目前 GitHub 預覽版使用 CI 的除錯簽章。建立固定簽章前，個別預覽版之間可能需要重新安裝。
 
 版本標籤會觸發 GitHub Actions 測試並建置 Linux x86-64 訊號中繼映像。容器通過健康檢查後，工作流程會將相同版本推到 [GitHub Packages](https://github.com/Xie-qwp1234?tab=packages)。預覽版使用獨立的版本標籤。
 

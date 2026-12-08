@@ -53,6 +53,15 @@ jobs:
         env:
           RIDE_SIGNAL_URL: ${{ !inputs.bluetooth_only && vars.RIDE_SIGNAL_URL || '' }}
         run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+      - name: Verify signed preview package
+        run: |
+          tools="${ANDROID_HOME:?Android SDK is required}/build-tools/35.0.0"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$tools/apksigner" verify "$apk"
+          badging=$("$tools/aapt" dump badging "$apk")
+          grep -F "package: name='org.rideintercom.preview' " <<< "$badging"
+          grep -F "sdkVersion:'31'" <<< "$badging"
+          grep -F "'arm64-v8a'" <<< "$badging"
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v6

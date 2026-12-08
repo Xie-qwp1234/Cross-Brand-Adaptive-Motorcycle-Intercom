@@ -9,5 +9,6 @@
 - 每次提交前在 Repository 根目錄跑 `./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest`。在 signaling/ 跑 `npm ci`、`npm run format` 及 `npm run check`。檢查 `git diff --cached --check` 並確認 Git 內沒有 CRLF 或混合換行。
 - 使用分支與 PR 交付，main 由分支保護及 CI 檢查守住。保持 Dependabot 的 Gradle、npm、GitHub Actions、Docker 與 Docker Compose 更新設定。未獲擁有人指示前不自行合併。
 - 變更房間狀態或成員資料時，驗證純藍牙、網路橋接、重複封包與舊版封包的相容性。
+- 除錯版使用獨立的 Android 套件識別碼。發佈前驗證 APK 簽章、識別碼、最低 SDK 及 ARM64，並標示真機安裝結果。
 - UI 必須適應窄螢幕、寬螢幕、橫向和大型字體。PWA 依需求個別實作。
 - 在 `PROJECT_STATE.md` 記錄實作與驗證範圍。在 `docs/hardware-matrix.csv` 以實測項目編號記錄手機、OS、耳機、韌體、音訊路由、網路和佐證。官方文件、工程推論、實體觀測與自動化結果應各自標示。

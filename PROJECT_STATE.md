@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## Android 預覽版安裝
+
+- 除錯版使用 `org.rideintercom.preview`，啟動器標示「騎行對講（預覽）」。舊 APK 使用 `org.rideintercom`，兩者各自保存設定。
+- CI 驗證 APK 簽章、套件識別碼、最低 SDK 與 ARM64。真機並存安裝待測。GitHub 預覽版仍使用 CI 除錯簽章，後續覆蓋更新需固定簽章。
+
 ## 通話狀態與成員
 
 - Android 房間頁顯示自己、其他可連線成員和目前路徑，並區分等待與通話中。自訂名稱保存在手機上。
