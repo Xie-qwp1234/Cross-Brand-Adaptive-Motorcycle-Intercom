@@ -32,6 +32,7 @@ import org.rideintercom.link.LocalRelay
 import org.rideintercom.link.LocalWifi
 import org.rideintercom.link.TransportKind
 import org.rideintercom.link.WebRtcCall
+import org.rideintercom.link.normalizeRiderName
 import org.rideintercom.ui.MainActivity
 
 class IntercomService : Service() {
@@ -60,6 +61,11 @@ class IntercomService : Service() {
                     SessionStatus.update { state -> state.copy(muted = muted) }
                 }
             }
+            UPDATE_NAME -> if (!stopping && SessionStatus.state.value.mode == SessionMode.PEER_MESH) {
+                SessionStatus.update {
+                    it.copy(displayName = normalizeRiderName(intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty()))
+                }
+            }
             DIRECT_PEER -> if (!stopping) intent.getStringExtra("address")?.let { address ->
                 if (ride != null) ride?.selectBluetooth(address) else wifi?.selectDirectPeer(address)
             }
@@ -82,7 +88,8 @@ class IntercomService : Service() {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             }
             startForeground(NOTIFICATION_ID, notification(), type)
-            SessionStatus.set(IntercomState(active = true, mode = mode, message = "正在準備"))
+            SessionStatus.set(IntercomState(active = true, mode = mode, message = "正在準備",
+                displayName = normalizeRiderName(intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty())))
             val power = getSystemService(PowerManager::class.java)
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RideIntercom:voice").apply {
                 setReferenceCounted(false)
@@ -222,6 +229,8 @@ class IntercomService : Service() {
         const val STOP = "org.rideintercom.STOP"
         const val TONE = "org.rideintercom.TONE"
         const val MUTE = "org.rideintercom.MUTE"
+        const val UPDATE_NAME = "org.rideintercom.UPDATE_NAME"
+        const val EXTRA_DISPLAY_NAME = "displayName"
         const val DIRECT_PEER = "org.rideintercom.DIRECT_PEER"
         const val RIDE_INTERNET = "org.rideintercom.RIDE_INTERNET"
         private const val CHANNEL = "intercom_call"

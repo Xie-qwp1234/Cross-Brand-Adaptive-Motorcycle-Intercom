@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import org.rideintercom.IntercomState
 import org.rideintercom.SessionMode
 import org.rideintercom.SessionStatus
 import org.rideintercom.link.Invitation
+import org.rideintercom.link.normalizeRiderName
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,7 +79,39 @@ class MainActivity : ComponentActivity() {
         var joining by remember { mutableStateOf(false) }
         var invitation by remember { mutableStateOf("") }
         var message by remember { mutableStateOf<String?>(null) }
-        var pendingCode by remember { mutableStateOf<String?>(null) }
+        var pendingCode by rememberSaveable { mutableStateOf<String?>(null) }
+        val profile = remember { getSharedPreferences("rider_profile", MODE_PRIVATE) }
+        var riderName by remember { mutableStateOf(profile.getString("display_name", "").orEmpty()) }
+        var nameDraft by rememberSaveable { mutableStateOf<String?>(null) }
+
+        fun saveName(name: String) {
+            riderName = normalizeRiderName(name)
+            profile.edit().putString("display_name", riderName).apply()
+            if (state.active) {
+                val update = Intent(this, IntercomService::class.java).setAction(IntercomService.UPDATE_NAME)
+                    .putExtra(IntercomService.EXTRA_DISPLAY_NAME, riderName)
+                startService(update)
+            }
+            nameDraft = null
+        }
+
+        nameDraft?.let { draft ->
+            AlertDialog(
+                onDismissRequest = { nameDraft = null },
+                title = { Text("自訂使用者名稱") },
+                text = {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 256) nameDraft = it },
+                        label = { Text("顯示名稱") },
+                        supportingText = { Text("同房間的騎士可看到。留空使用預設名稱。") },
+                        singleLine = true,
+                    )
+                },
+                confirmButton = { TextButton(onClick = { saveName(draft) }) { Text("儲存") } },
+                dismissButton = { TextButton(onClick = { nameDraft = null }) { Text("取消") } },
+            )
+        }
 
         fun startRoom(code: String) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -85,6 +120,7 @@ class MainActivity : ComponentActivity() {
             }
             val intent = Intent(this, IntercomService::class.java).setAction(IntercomService.START)
                 .putExtra("mode", SessionMode.PEER_MESH.name).putExtra("code", code)
+                .putExtra(IntercomService.EXTRA_DISPLAY_NAME, riderName)
             runCatching { startForegroundService(intent) }.onSuccess {
                 joining = false
                 invitation = ""
@@ -131,9 +167,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
                 if (state.active) {
-                    ActiveRoom(state, actionsInRow)
+                    ActiveRoom(state, actionsInRow) { nameDraft = riderName }
                 } else {
                     if (state.message != "待機") Text(state.message)
+                    TextButton(onClick = { nameDraft = riderName }) {
+                        Text("名稱 · ${riderName.ifBlank { "騎士" }}（編輯）")
+                    }
                     Text("建立或加入同一個房間，App 會自動選擇附近藍牙或網路。")
                     if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) Text("此測試版本只開放藍牙通話。")
                     if (joining) {
@@ -178,7 +217,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ActiveRoom(state: IntercomState, actionsInRow: Boolean) {
+    private fun ActiveRoom(state: IntercomState, actionsInRow: Boolean, editName: () -> Unit) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(state.message, color = MaterialTheme.colorScheme.primary,
@@ -187,15 +226,12 @@ class MainActivity : ComponentActivity() {
                     "BLUETOOTH" -> "藍牙"
                     "INTERNET" -> "網路"
                     "HYBRID" -> "藍牙與網路"
-                    else -> "連線中"
+                    else -> "尚未連上其他騎士"
                 }
                 Text("目前連線 · $path")
                 Text("通話音訊 · ${state.route}")
                 if (state.signalingPath != "INTERNET" && state.signalingPath != "HYBRID") {
                     state.internetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-                state.peers.forEach { peer ->
-                    peer.path?.let { Text("${peer.id.take(6)} · $it", style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
@@ -213,6 +249,21 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )
+        if (state.localPeerId != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("目前成員 · ${state.peers.size + 1} 人", style = MaterialTheme.typography.titleMedium)
+                    Text("${state.displayName.ifBlank { "騎士" }}（你）" +
+                        if (state.muted) " · 已靜音" else "")
+                    TextButton(onClick = editName) { Text("編輯我的名稱") }
+                    if (state.peers.isEmpty()) Text("其他騎士加入後會顯示在這裡。")
+                    state.peers.forEach { peer ->
+                        Text(peer.displayName ?: "騎士 ${peer.id.take(6)}")
+                        peer.path?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+        }
         if (BuildConfig.DEBUG) state.localDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 

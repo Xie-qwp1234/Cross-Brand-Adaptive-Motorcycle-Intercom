@@ -84,6 +84,7 @@ internal class PeerRideSession(
         listen()
         if (network != null) selectInternet()
         audio.start()
+        SessionStatus.update { it.copy(localPeerId = self) }
         jobs += scope.launch {
             var batch = 0
             while (isActive) {
@@ -274,7 +275,10 @@ internal class PeerRideSession(
         received.keys.retainAll(router.riders)
         playout.retain(router.riders)
         internetRetry.tick(now, enabled = network != null, active = rtc != null, start = ::selectInternet)
-        dispatch(router.originate(MeshPacket.presence(self, presenceSequence++), neighbors.values, now))
+        val sequence = presenceSequence++
+        dispatch(router.originate(MeshPacket.presence(self, sequence), neighbors.values, now))
+        val name = SessionStatus.state.value.displayName
+        dispatch(router.originate(MeshPacket.profile(self, sequence, name), neighbors.values, now))
         if (radios.size < MAX_RIDE_BLUETOOTH_GUESTS && radios.keys.all { it in neighbors }) {
             val busy = radios.values.map { it.address }.toSet()
             val candidates = runCatching { bluetooth.bondedPhoneAddresses() }.getOrDefault(emptyList())
@@ -342,7 +346,7 @@ internal class PeerRideSession(
         val online = neighbors.values.any { it.path == RidePath.INTERNET }
         SessionStatus.update { state ->
             state.copy(
-                message = if (riders.isEmpty()) "等待附近或網路騎士加入" else "騎行房間 · ${riders.size + 1} 人",
+                message = if (riders.isEmpty()) "已進入房間 · 等待其他騎士" else "通話中 · ${riders.size + 1} 人",
                 directDevices = bondedDevices(), localPeerCount = riders.size,
                 internetStatus = internetNote,
                 localDetails = listOfNotNull(radioNote, mediaDiagnostics()).joinToString("\n").ifBlank { null },
@@ -353,7 +357,7 @@ internal class PeerRideSession(
                     else -> null
                 },
                 peers = riders.map { rider ->
-                    PeerQuality(rider, "CONNECTED", receivedPackets = received[rider],
+                    PeerQuality(rider, "CONNECTED", receivedPackets = received[rider], displayName = router.riderName(rider),
                         path = if (router.radioReachable(rider, now) ||
                             neighbors.values.any { it.rider == rider && it.path == RidePath.BLUETOOTH }) "藍牙 Mesh"
                             else "網際網路")

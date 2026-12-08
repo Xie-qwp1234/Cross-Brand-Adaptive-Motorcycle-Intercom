@@ -98,6 +98,41 @@ class PeerMeshRouterTest {
         assertNotEquals(invite.rideSignalingRoom(), invite.rideSignalingRoom(distributed = true))
     }
 
+    @Test fun customNamesTraverseBluetoothAndOneInternetBridgeAndRefreshDuringTheCall() {
+        val mesh = SimulatedMesh("A", "B", "C", "D", "E")
+        mesh.add("A", "B", RidePath.BLUETOOTH)
+        mesh.add("B", "C", RidePath.INTERNET)
+        mesh.add("C", "D", RidePath.BLUETOOTH)
+        mesh.add("C", "E", RidePath.INTERNET)
+        mesh.profile("A", " 山路🏍️ ", 0, 1_000)
+        assertEquals("山路🏍️", mesh.name("B", "A"))
+        assertEquals("山路🏍️", mesh.name("D", "A"))
+        assertFalse(mesh.radioReachable("D", "A", 1_100))
+        assertNull(mesh.name("E", "A"))
+        mesh.profile("A", "改名", 1, 2_000)
+        mesh.profile("A", "舊名", 0, 2_100)
+        assertEquals("改名", mesh.name("D", "A"))
+        mesh.profile("A", "", 2, 3_000)
+        assertNull(mesh.name("D", "A"))
+        assertTrue(mesh.hasRider("D", "A"))
+        mesh.expire(9_001)
+        assertFalse(mesh.hasRider("D", "A"))
+    }
+
+    @Test fun profileWireKeepsUtf8WholeAndRejectsMalformedNames() {
+        val rider = newId()
+        val packet = MeshPacket.profile(rider, 7, "\u202E" + "騎".repeat(22))
+        val decoded = checkNotNull(MeshPacket.read(packet.copy(crossedInternet = true).wire()))
+        assertEquals("騎".repeat(21), decoded.profileName())
+        assertTrue(decoded.presence && decoded.profile && decoded.crossedInternet)
+        assertNull(MeshPacket.read(MeshPacket.presence(rider, 7).wire())?.profileName())
+        decoded.payload[4] = 1
+        decoded.payload[5] = 0xff.toByte()
+        assertNull(decoded.profileName())
+        decoded.payload[4] = 65
+        assertNull(decoded.profileName())
+    }
+
     companion object {
         private fun voicePacket(origin: String, sequence: Int) =
             MeshPacket(origin, PEER_MESH_HOPS, crossedInternet = false, presence = false,
@@ -130,6 +165,16 @@ class PeerMeshRouterTest {
             for ((label, rider) in ids) transmit(label, MeshPacket.presence(rider, beacon), now)
             beacon++
         }
+
+        fun profile(label: String, name: String, sequence: Int, now: Long) {
+            transmit(label, MeshPacket.profile(ids.getValue(label), sequence, name), now)
+        }
+
+        fun name(observer: String, rider: String) = routers.getValue(observer).riderName(ids.getValue(rider))
+        fun hasRider(observer: String, rider: String) = ids.getValue(rider) in routers.getValue(observer).riders
+        fun radioReachable(observer: String, rider: String, now: Long) =
+            routers.getValue(observer).radioReachable(ids.getValue(rider), now)
+        fun expire(now: Long) = routers.values.forEach { it.expire(now) }
 
         fun voice(label: String, sequence: Int, now: Long): Map<String, Boolean> =
             transmit(label, voicePacket(ids.getValue(label), sequence), now)

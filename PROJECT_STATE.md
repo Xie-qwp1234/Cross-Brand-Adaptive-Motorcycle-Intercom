@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 通話狀態與成員
+
+- Android 房間頁顯示自己、其他可連線成員和目前路徑，並區分等待與通話中。自訂名稱保存在手機上。
+- 顯示名稱透過 Mesh 成員資料交換。JVM 驗證 UTF-8、重複與過期更新、移除成員和單次網路橋接。雙機畫面及跨版本名稱交換待實機驗證。
+
 ## 專案基礎規範
 
 - Git 納入 LF、EditorConfig 與忽略規則。CI 檢查換行、Node 格式與語法，並執行 Android 和 Node 測試。
