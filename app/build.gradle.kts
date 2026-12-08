@@ -1,8 +1,29 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val hostedSignalUrl = providers.gradleProperty("rideSignalUrl")
+    .orElse(providers.environmentVariable("RIDE_SIGNAL_URL"))
+    .orElse("").get().trim()
+
+if (hostedSignalUrl.isNotEmpty()) {
+    val endpoint = URI(hostedSignalUrl)
+    require(endpoint.scheme == "wss" && endpoint.host != null && endpoint.rawPath == "/signal" &&
+        endpoint.userInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null &&
+        (endpoint.port == -1 || endpoint.port in 1..65535)
+    ) { "rideSignalUrl must be a credential-free wss://host/signal URL" }
+}
+
+val verifyHostedRelease = tasks.register("verifyHostedRelease") {
+    doLast {
+        check(hostedSignalUrl.isNotEmpty()) { "Set rideSignalUrl or RIDE_SIGNAL_URL before building a release" }
+    }
+}
+tasks.matching { it.name == "generateReleaseBuildConfig" }.configureEach { dependsOn(verifyHostedRelease) }
 
 android {
     namespace = "org.rideintercom"
@@ -12,11 +33,21 @@ android {
         applicationId = "org.rideintercom"
         minSdk = 31
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 12
+        versionName = "0.6.4"
+        buildConfigField("String", "HOSTED_SIGNAL_URL", "\"$hostedSignalUrl\"")
     }
 
-    buildFeatures { compose = true }
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

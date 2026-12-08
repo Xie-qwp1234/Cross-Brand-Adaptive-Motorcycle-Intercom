@@ -1,6 +1,8 @@
 package org.rideintercom.link
 
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.util.UUID
 import java.security.SecureRandom
 import java.security.MessageDigest
 import javax.crypto.Mac
@@ -23,9 +25,14 @@ private val decoder = Base64.getUrlDecoder()
 private fun randomBytes(size: Int) = ByteArray(size).also(random::nextBytes)
 internal fun newId(): String = encoder.encodeToString(randomBytes(16))
 
-internal class Invitation private constructor(val room: String, private val secret: String) {
-    fun code(): String = "$room.$secret"
-    fun cipher(): RoomCipher = RoomCipher(room, decoder.decode(secret))
+internal class Invitation private constructor(
+    val room: String,
+    private val secret: ByteArray,
+    private val encoded: String,
+    val unpairedService: UUID? = null,
+) {
+    fun code(): String = encoded
+    fun cipher(): RoomCipher = RoomCipher(room, secret)
 
     fun rideSignalingRoom(distributed: Boolean = false): String {
         val scheme = if (distributed) "ride-peer/2" else "ride-data/1"
@@ -34,23 +41,36 @@ internal class Invitation private constructor(val room: String, private val secr
         )
     }
 
-    fun bluetoothKey(from: String, to: String): SecretKeySpec {
-        val bytes = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(decoder.decode(secret), "HmacSHA256"))
-        }.doFinal("ride-rfcomm/1|$room|$from|$to".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(bytes, "AES")
-    }
+    fun bluetoothKey(from: String, to: String): SecretKeySpec =
+        SecretKeySpec(derive(secret, "ride-rfcomm/1|$room|$from|$to"), "AES")
 
     companion object {
-        fun create() = Invitation(newId(), encoder.encodeToString(randomBytes(32)))
+        fun create(): Invitation = compact(randomBytes(16))
 
         fun parse(code: String): Invitation {
-            val parts = code.trim().split('.', limit = 3)
+            val normalized = code.trim()
+            if (idPattern.matches(normalized)) {
+                val seed = decoder.decode(normalized)
+                require(encoder.encodeToString(seed) == normalized) { "請輸入有效的房間邀請碼" }
+                return compact(seed)
+            }
+            val parts = normalized.split('.', limit = 3)
             require(parts.size == 2 && idPattern.matches(parts[0]) && tokenPattern.matches(parts[1])) {
                 "請輸入有效的房間邀請碼"
             }
-            return Invitation(parts[0], parts[1])
+            return Invitation(parts[0], decoder.decode(parts[1]), normalized)
         }
+
+        private fun compact(seed: ByteArray): Invitation {
+            val room = encoder.encodeToString(derive(seed, "ride-invite/2|room").copyOf(16))
+            val roomSecret = derive(seed, "ride-invite/2|secret")
+            val service = ByteBuffer.wrap(derive(seed, "ride-invite/2|rfcomm"))
+            return Invitation(room, roomSecret, encoder.encodeToString(seed), UUID(service.long, service.long))
+        }
+
+        private fun derive(key: ByteArray, purpose: String): ByteArray = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(key, "HmacSHA256"))
+        }.doFinal(purpose.toByteArray(Charsets.UTF_8))
     }
 }
 

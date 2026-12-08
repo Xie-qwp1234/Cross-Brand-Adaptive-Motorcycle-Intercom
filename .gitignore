@@ -1,8 +1,27 @@
+# Android and Gradle local state
 .gradle/
 .kotlin/
 .idea/
 local.properties
 **/build/
-__pycache__/
 *.iml
+*.apk
+*.aab
+
+# Node and local tools
 node_modules/
+coverage/
+*.log
+__pycache__/
+
+# Environment and signing secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+
+# Desktop metadata
+.DS_Store
+Thumbs.db

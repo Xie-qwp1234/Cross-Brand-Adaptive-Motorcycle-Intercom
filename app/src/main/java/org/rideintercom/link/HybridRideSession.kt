@@ -309,7 +309,7 @@ internal class HybridRideSession(
         retry = scope.launch {
             delay(wait)
             if (guestAddress != address || closed) return@launch
-            val alternatives = runCatching { bluetooth.bondedPhoneAddresses() }.getOrDefault(emptyList())
+            val alternatives = runCatching { bluetooth.bondedPeerAddresses() }.getOrDefault(emptyList())
             val candidates = (listOf(address) + alternatives).distinct()
             connectBluetooth(candidates[bluetoothFailures % candidates.size])
         }

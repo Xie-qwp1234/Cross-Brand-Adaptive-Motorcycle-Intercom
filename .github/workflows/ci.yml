@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      bluetooth_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,10 +44,24 @@ jobs:
           fi
           test -f "$sdk_root/platforms/android-35/android.jar"
           test -x "$sdk_root/build-tools/35.0.0/aapt2"
+      - name: Verify tracked text files use LF
+        run: |
+          git ls-files --eol | awk '$1 ~ /^i\/(crlf|mixed)$/ { print; failed = 1 } END { exit failed }'
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
       - name: Build, lint and unit test
+        env:
+          RIDE_SIGNAL_URL: ${{ !inputs.bluetooth_only && vars.RIDE_SIGNAL_URL || '' }}
         run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+      - name: Verify signed preview package
+        run: |
+          tools="${ANDROID_HOME:?Android SDK is required}/build-tools/35.0.0"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$tools/apksigner" verify "$apk"
+          badging=$("$tools/aapt" dump badging "$apk")
+          grep -F "package: name='org.rideintercom.preview' " <<< "$badging"
+          grep -F "sdkVersion:'31'" <<< "$badging"
+          grep -F "'arm64-v8a'" <<< "$badging"
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v6
@@ -64,6 +83,7 @@ jobs:
           retention-days: 7
 
   signaling:
+    if: ${{ !inputs.bluetooth_only }}
     name: Node signaling tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -83,5 +103,5 @@ jobs:
           cache-dependency-path: signaling/package-lock.json
       - name: Install pinned dependencies
         run: npm ci
-      - name: Test signaling relay
-        run: npm test
+      - name: Verify signaling format, syntax and tests
+        run: npm run check

@@ -25,6 +25,18 @@ class RideVoiceTest {
             RideVoice.mixMinus(mic, total, fifteenGuests.first()))
     }
 
+    @Test fun loudGroupMixPreservesProportionsWithoutClippingOrOverflow() {
+        val voice = ShortArray(RIDE_SAMPLES) { when (it % 3) {
+            0 -> 24_000
+            1 -> 12_000
+            else -> -24_000
+        } }
+        val mixed = RideVoice.mix(List(MAX_RIDE_PARTICIPANTS - 1) { voice })
+        assertEquals(32_767, mixed[0].toInt())
+        assertEquals(16_383, mixed[1].toInt())
+        assertEquals(-32_767, mixed[2].toInt())
+    }
+
     @Test fun encryptedOpusFrameRoundTripsAndBufferDropsOldPackets() {
         val invite = Invitation.create()
         val host = newId()

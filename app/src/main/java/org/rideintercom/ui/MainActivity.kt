@@ -1,37 +1,36 @@
 package org.rideintercom.ui
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,28 +39,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.rideintercom.BuildConfig
 import org.rideintercom.IntercomService
 import org.rideintercom.IntercomState
 import org.rideintercom.SessionMode
 import org.rideintercom.SessionStatus
-import org.rideintercom.link.DeviceCapabilities
-import org.rideintercom.link.Endpoint
 import org.rideintercom.link.Invitation
-import org.rideintercom.link.TransportKind
-import org.rideintercom.link.checkAwareAttachment
-import org.rideintercom.link.visibleIpNetworks
-import kotlinx.coroutines.launch
-import java.util.Locale
+import org.rideintercom.link.normalizeRiderName
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,276 +70,333 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xFF101514), surface = Color(0xFF19211E),
                 onSurface = Color(0xFFE9EEE9), onSurfaceVariant = Color(0xFFBBC8BF),
             )) {
-                Surface { Intercom() }
+                Surface(Modifier.fillMaxSize()) { RidingRooms() }
             }
         }
     }
 
     @Composable
-    private fun Intercom() {
+    private fun RidingRooms() {
         val state by SessionStatus.state.collectAsStateWithLifecycle()
-        var mode by remember { mutableStateOf(SessionMode.PEER_MESH) }
-        var invite by remember { mutableStateOf("") }
-        var internet by remember { mutableStateOf("") }
-        var local by remember { mutableStateOf("") }
-        var stun by remember { mutableStateOf("") }
-        var turn by remember { mutableStateOf("") }
-        var turnUser by remember { mutableStateOf("") }
-        var turnPassword by remember { mutableStateOf("") }
-        var showIce by remember { mutableStateOf(false) }
-        var error by remember { mutableStateOf<String?>(null) }
-        var pending by remember { mutableStateOf<Intent?>(null) }
-        var capabilities by remember { mutableStateOf(DeviceCapabilities.detect(this)) }
-        var networkCheck by remember { mutableStateOf<String?>(null) }
-        var checkingNetwork by remember { mutableStateOf(false) }
-        val uiScope = rememberCoroutineScope()
+        var joining by remember { mutableStateOf(false) }
+        var invitation by remember { mutableStateOf("") }
+        var message by remember { mutableStateOf<String?>(null) }
+        var pendingCode by rememberSaveable { mutableStateOf<String?>(null) }
+        var makeVisible by rememberSaveable { mutableStateOf(false) }
+        var visibilityError by remember { mutableStateOf(false) }
 
-        fun runNetworkCheck(attach: Boolean) {
-            checkingNetwork = true
-            uiScope.launch {
-                try {
-                    val status = if (attach) checkAwareAttachment(this@MainActivity) + "\n" else ""
-                    networkCheck = status + visibleIpNetworks(this@MainActivity)
-                } finally {
-                    checkingNetwork = false
+        val visibility = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            visibilityError = it.resultCode <= 0
+        }
+        fun requestVisibility() {
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+            visibilityError = runCatching { visibility.launch(intent) }.isFailure
+        }
+        LaunchedEffect(state.localPeerId, makeVisible) {
+            if (state.localPeerId != null && makeVisible) {
+                makeVisible = false
+                if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED) {
+                    requestVisibility()
                 }
             }
         }
+        val profile = remember { getSharedPreferences("rider_profile", MODE_PRIVATE) }
+        var riderName by remember { mutableStateOf(profile.getString("display_name", "").orEmpty()) }
+        var nameDraft by rememberSaveable { mutableStateOf<String?>(null) }
 
-        val wifiPermissions = if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-            else listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
-        val awarePermission = wifiPermissions.last()
-        val networkPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            runNetworkCheck(attach = checkSelfPermission(awarePermission) == PackageManager.PERMISSION_GRANTED)
-        }
-
-        fun launch(intent: Intent) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                runCatching { startForegroundService(intent) }.onFailure { error = "無法啟動通話服務" }
-            } else {
-                error = "需要麥克風權限才能開始"
-            }
-        }
-
-        val permissionLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestMultiplePermissions(),
-        ) {
-            pending?.let(::launch)
-            pending = null
-            capabilities = DeviceCapabilities.detect(this)
-        }
-
-        Column(
-            modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(state.message, color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.titleMedium)
-                    if (state.active) CallDetails(state)
-                }
-            }
+        fun saveName(name: String) {
+            riderName = normalizeRiderName(name)
+            profile.edit().putString("display_name", riderName).apply()
             if (state.active) {
-                state.invitation?.let { code ->
-                    OutlinedButton(onClick = {
-                        getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("騎行對講房間邀請碼", code).apply {
-                                description.extras = android.os.PersistableBundle().apply {
-                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
-                                }
-                            })
-                    }) { Text("複製房間邀請碼") }
-                }
-                for (device in state.directDevices) {
-                    OutlinedButton(onClick = { control(IntercomService.DIRECT_PEER, device.address) }) {
-                        val medium = if (state.mode?.rideRoom == true) "藍牙連接" else "連接"
-                        Text("$medium ${device.name} · ${device.address}")
+                val update = Intent(this, IntercomService::class.java).setAction(IntercomService.UPDATE_NAME)
+                    .putExtra(IntercomService.EXTRA_DISPLAY_NAME, riderName)
+                startService(update)
+            }
+            nameDraft = null
+        }
+
+        nameDraft?.let { draft ->
+            AlertDialog(
+                onDismissRequest = { nameDraft = null },
+                title = { Text("自訂使用者名稱") },
+                text = {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 256) nameDraft = it },
+                        label = { Text("顯示名稱") },
+                        supportingText = { Text("同房間的騎士可看到。留空使用預設名稱。") },
+                        singleLine = true,
+                    )
+                },
+                confirmButton = { TextButton(onClick = { saveName(draft) }) { Text("儲存") } },
+                dismissButton = { TextButton(onClick = { nameDraft = null }) { Text("取消") } },
+            )
+        }
+
+        fun startRoom(code: String) {
+            visibilityError = false
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                message = "需要麥克風權限才能開始"
+                makeVisible = false
+                return
+            }
+            val intent = Intent(this, IntercomService::class.java).setAction(IntercomService.START)
+                .putExtra("mode", SessionMode.PEER_MESH.name).putExtra("code", code)
+                .putExtra(IntercomService.EXTRA_DISPLAY_NAME, riderName)
+            runCatching { startForegroundService(intent) }.onSuccess {
+                joining = false
+                invitation = ""
+            }.onFailure {
+                makeVisible = false
+                message = "無法啟動通話服務"
+            }
+        }
+
+        val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val code = pendingCode
+            pendingCode = null
+            if (code != null) startRoom(code)
+        }
+
+        fun openRoom(code: String, created: Boolean = false) {
+            message = null
+            val invite = runCatching { Invitation.parse(code) }.getOrElse {
+                message = "請確認房間邀請碼"
+                return
+            }
+            val hasBluetooth = packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+            makeVisible = created && hasBluetooth && invite.unpairedService != null
+            val required = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (hasBluetooth) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                    if (invite.unpairedService != null) {
+                        add(Manifest.permission.BLUETOOTH_SCAN)
+                        add(Manifest.permission.BLUETOOTH_ADVERTISE)
                     }
                 }
-                if (state.rideInternetAvailable && state.localPeerCount == 0) {
-                    OutlinedButton(onClick = { control(IntercomService.RIDE_INTERNET) }) {
-                        Text("透過網路加入")
+                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (required.isEmpty()) startRoom(invite.code()) else {
+                pendingCode = invite.code()
+                permissions.launch(required.toTypedArray())
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            val actionsInRow = roomActionsInRow(
+                (minOf(maxWidth, 640.dp) - 44.dp).value,
+                LocalDensity.current.fontScale,
+            )
+            Column(
+                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("騎行對講", style = MaterialTheme.typography.headlineLarge)
+                if (state.active) {
+                    val canBeFound = remember(state.invitation) {
+                        state.invitation?.let { Invitation.parse(it).unpairedService != null } == true &&
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { control(IntercomService.STOP) }) { Text("結束") }
-                    if (state.mode == SessionMode.PROBE) {
-                        OutlinedButton(onClick = { control(IntercomService.TONE) }) { Text("播放測試音") }
+                    ActiveRoom(state, actionsInRow, editName = { nameDraft = riderName },
+                        makeVisible = if (canBeFound) ::requestVisibility else null,
+                        visibilityError = visibilityError)
+                } else {
+                    if (state.message != "待機") Text(state.message)
+                    TextButton(onClick = { nameDraft = riderName }) {
+                        Text("名稱 · ${riderName.ifBlank { "騎士" }}（編輯）")
+                    }
+                    Text("建立或加入同一個房間，App 會自動選擇附近藍牙或網路。")
+                    if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) Text("此測試版本只開放藍牙通話。")
+                    if (joining) {
+                        OutlinedTextField(
+                            value = invitation,
+                            onValueChange = { invitation = it; message = null },
+                            label = { Text("房間邀請碼") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = { openRoom(invitation) },
+                            enabled = invitation.isNotBlank() && pendingCode == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("加入房間") }
+                        TextButton(onClick = { joining = false; invitation = ""; message = null },
+                            enabled = pendingCode == null) { Text("返回") }
                     } else {
-                        OutlinedButton(onClick = { control(IntercomService.MUTE) }) {
-                            Text(if (state.muted) "取消靜音" else "麥克風靜音")
-                        }
+                        RoomActions(
+                            inRow = actionsInRow,
+                            first = { modifier ->
+                                Button(onClick = { openRoom(Invitation.create().code(), created = true) },
+                                    enabled = pendingCode == null, modifier = modifier) { Text("建立房間") }
+                            },
+                            second = { modifier ->
+                                OutlinedButton(onClick = { joining = true; message = null },
+                                    enabled = pendingCode == null, modifier = modifier) { Text("加入房間") }
+                            },
+                        )
+                    }
+                    message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = {
+                        if (!openBluetoothSettings()) message = "請從 Android 設定配對耳機與手機"
+                    }) {
+                        Text("配對耳機與附近手機")
                     }
                 }
-            } else {
-                ModePicker(mode) { mode = it; error = null }
-                if (mode != SessionMode.PROBE) {
-                    if (mode == SessionMode.PEER_MESH) {
-                        Text("每人用同一份邀請碼開始。附近手機先互相配對。需要遠距橋接的手機才需填網路端點。")
-                    } else if (mode.rideRoom) {
-                        Text("附近騎士先配對主機或已加入的中繼手機。遠方騎士使用相同的網路訊號端點。")
-                    }
-                    Field(invite, { invite = it }, "房間邀請碼", secret = true)
-                    if (mode != SessionMode.RIDE_JOIN) {
-                        TextButton(onClick = { invite = Invitation.create().code() }) { Text("產生新邀請碼") }
-                    }
-                    if (mode == SessionMode.LOCAL_JOIN) Field(local, { local = it }, "離線訊號端點 ws://IP:8765")
-                    Field(internet, { internet = it }, when {
-                        mode.rideRoom -> "遠距訊號伺服器 wss://（選填）"
-                        mode == SessionMode.INTERNET -> "訊號伺服器 wss://"
-                        else -> "備援訊號伺服器 wss://（選填）"
-                    })
-                    if (mode == SessionMode.INTERNET || internet.isNotBlank()) {
-                        TextButton(onClick = { showIce = !showIce }) {
-                            Text(if (showIce) "收合 STUN / TURN" else "設定 STUN / TURN")
-                        }
-                        if (showIce) {
-                            Field(stun, { stun = it }, "STUN URI")
-                            Field(turn, { turn = it }, "TURN URI")
-                            if (turn.isNotBlank()) {
-                                Field(turnUser, { turnUser = it }, "TURN 帳號")
-                                Field(turnPassword, { turnPassword = it }, "TURN 短效憑證", secret = true)
-                            }
-                        }
-                    }
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(onClick = {
-                    error = null
-                    val valid = runCatching {
-                        if (mode != SessionMode.PROBE) {
-                            Invitation.parse(invite)
-                            if (mode == SessionMode.INTERNET || internet.isNotBlank())
-                                Endpoint(TransportKind.INTERNET, internet.trim())
-                            if (mode == SessionMode.LOCAL_JOIN)
-                                Endpoint(TransportKind.LOCAL_LAN, local.trim())
-                        }
-                    }
-                    if (valid.isFailure) {
-                        error = valid.exceptionOrNull()?.message ?: "請確認連線設定"
-                    } else {
-                        val intent = Intent(this@MainActivity, IntercomService::class.java)
-                            .setAction(IntercomService.START).putExtra("mode", mode.name)
-                            .putExtra("code", invite).putExtra("internet", internet).putExtra("local", local)
-                            .putExtra("stun", stun).putExtra("turn", turn).putExtra("turnUser", turnUser)
-                            .putExtra("turnPassword", turnPassword)
-                        val permissions = buildList {
-                            add(Manifest.permission.RECORD_AUDIO)
-                            if (capabilities.bluetooth) add(Manifest.permission.BLUETOOTH_CONNECT)
-                            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-                            if (mode in listOf(SessionMode.HOTSPOT_HOST, SessionMode.DIRECT_HOST, SessionMode.DIRECT_JOIN)) {
-                                addAll(wifiPermissions)
-                            }
-                        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-                        if (permissions.isEmpty()) launch(intent) else {
-                            pending = intent
-                            permissionLauncher.launch(permissions.toTypedArray())
-                        }
-                    }
-                }, enabled = pending == null, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (mode == SessionMode.PROBE) "開始音訊驗證" else "開始通話")
-                }
-                HorizontalDivider()
-                Text("裝置能力", style = MaterialTheme.typography.titleMedium)
-                Text("藍牙 ${if (capabilities.bluetooth) "支援" else "未宣告"} · " +
-                    "LE Audio ${if (capabilities.leAudio) "耳機可選用" else "目前未列出耳機"}")
-                Text("Wi-Fi Direct ${if (capabilities.wifiDirect) "支援" else "未宣告"} · " +
-                    "Wi-Fi Aware ${when {
-                        capabilities.awareAvailable -> "目前可用"
-                        capabilities.wifiAware -> "目前不可用"
-                        else -> "未宣告"
-                    }}")
-                TextButton(onClick = {
-                    capabilities = DeviceCapabilities.detect(this@MainActivity)
-                    if (capabilities.wifiAware && checkSelfPermission(awarePermission) != PackageManager.PERMISSION_GRANTED) {
-                        networkPermission.launch(wifiPermissions.toTypedArray())
-                    } else runNetworkCheck(attach = capabilities.wifiAware)
-                }, enabled = !checkingNetwork) { Text("檢查 Wi-Fi Aware 與並行網路") }
-                networkCheck?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
 
-    private fun control(action: String, address: String? = null) {
-        startService(Intent(this, IntercomService::class.java).setAction(action).putExtra("address", address))
-    }
-}
+    @Composable
+    private fun ActiveRoom(
+        state: IntercomState,
+        actionsInRow: Boolean,
+        editName: () -> Unit,
+        makeVisible: (() -> Unit)?,
+        visibilityError: Boolean,
+    ) {
+        var selectPeer by rememberSaveable { mutableStateOf(false) }
+        var settingsError by remember { mutableStateOf(false) }
+        LaunchedEffect(state.signalingPath) {
+            if (state.signalingPath == "BLUETOOTH" || state.signalingPath == "HYBRID") selectPeer = false
+        }
+        if (selectPeer) {
+            AlertDialog(
+                onDismissRequest = { selectPeer = false },
+                title = { Text("選擇另一台手機或平板") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        state.directDevices.forEach { device ->
+                            TextButton(onClick = {
+                                val intent = Intent(this@MainActivity, IntercomService::class.java)
+                                    .setAction(IntercomService.DIRECT_PEER).putExtra("address", device.address)
+                                startService(intent)
+                                selectPeer = false
+                            }) { Text(device.name) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { selectPeer = false }) { Text("關閉") } },
+            )
+        }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModePicker(mode: SessionMode, select: (SessionMode) -> Unit) {
-    val modes = mapOf(
-        SessionMode.PEER_MESH to "無主機騎行 Mesh · 藍牙／網路",
-        SessionMode.RIDE_HOST to "建立固定主機房間",
-        SessionMode.RIDE_JOIN to "加入固定主機房間",
-        SessionMode.PROBE to "耳機音訊驗證",
-        SessionMode.INTERNET to "網際網路通話",
-        SessionMode.LOCAL_JOIN to "加入離線房間",
-        SessionMode.HOTSPOT_HOST to "建立手機熱點",
-        SessionMode.DIRECT_HOST to "建立 Wi-Fi Direct 群組",
-        SessionMode.DIRECT_JOIN to "加入 Wi-Fi Direct 群組",
-    )
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded, { expanded = it }) {
-        OutlinedTextField(modes.getValue(mode), {}, readOnly = true,
-            label = { Text("通訊模式") },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth())
-        ExposedDropdownMenu(expanded, { expanded = false }) {
-            modes.forEach { (value, label) ->
-                DropdownMenuItem(text = { Text(label) }, onClick = { select(value); expanded = false })
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.message, color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleMedium)
+                val path = when (state.signalingPath) {
+                    "BLUETOOTH" -> "藍牙"
+                    "INTERNET" -> "網路"
+                    "HYBRID" -> "藍牙與網路"
+                    else -> "尚未連上其他騎士"
+                }
+                Text("目前連線 · $path")
+                Text("通話音訊 · ${state.route}")
+                if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) {
+                    Text("此預覽版使用附近藍牙。", style = MaterialTheme.typography.bodySmall)
+                }
+                if (state.signalingPath != "INTERNET" && state.signalingPath != "HYBRID") {
+                    state.internetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
             }
         }
+        state.bluetoothStatus?.let { status ->
+            Text(status, style = MaterialTheme.typography.bodyMedium)
+            val settingsButton: @Composable (Modifier) -> Unit = { modifier ->
+                OutlinedButton(onClick = {
+                    settingsError = !openBluetoothSettings()
+                }, modifier = modifier) { Text("開啟藍牙設定") }
+            }
+            if (state.directDevices.isEmpty()) settingsButton(Modifier.fillMaxWidth())
+            else RoomActions(
+                inRow = actionsInRow,
+                first = settingsButton,
+                second = { modifier ->
+                    OutlinedButton(onClick = { selectPeer = true }, modifier = modifier) {
+                        Text("選擇已配對裝置")
+                    }
+                },
+            )
+            if (settingsError) Text("請從 Android 設定開啟藍牙。", color = MaterialTheme.colorScheme.error)
+        }
+        state.invitation?.let { code ->
+            OutlinedButton(onClick = { copyInvitation(code) }) { Text("複製邀請碼") }
+        }
+        makeVisible?.let { requestVisibility ->
+            OutlinedButton(onClick = requestVisibility) { Text("讓附近騎士找到我") }
+            if (visibilityError) {
+                Text("未開啟可見性。請確認藍牙及附近裝置權限後再試。", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        RoomActions(
+            inRow = actionsInRow,
+            first = { modifier ->
+                Button(onClick = { control(IntercomService.STOP) }, modifier = modifier) { Text("離開房間") }
+            },
+            second = { modifier ->
+                OutlinedButton(onClick = { control(IntercomService.MUTE) }, modifier = modifier) {
+                    Text(if (state.muted) "取消靜音" else "麥克風靜音")
+                }
+            },
+        )
+        if (state.localPeerId != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("目前成員 · ${state.peers.size + 1} 人", style = MaterialTheme.typography.titleMedium)
+                    Text("${state.displayName.ifBlank { "騎士" }}（你）" +
+                        if (state.muted) " · 已靜音" else "")
+                    TextButton(onClick = editName) { Text("編輯我的名稱") }
+                    if (state.peers.isEmpty()) Text("其他騎士加入後會顯示在這裡。")
+                    state.peers.forEach { peer ->
+                        Text(peer.displayName ?: "騎士 ${peer.id.take(6)}")
+                        peer.path?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+        }
+        if (BuildConfig.DEBUG) state.localDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+
+    private fun openBluetoothSettings(): Boolean =
+        runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }.isSuccess
+
+    private fun copyInvitation(code: String) {
+        val clip = ClipData.newPlainText("騎行對講房間邀請碼", code)
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    }
+
+    private fun control(action: String) {
+        startService(Intent(this, IntercomService::class.java).setAction(action))
     }
 }
+
+internal fun roomActionsInRow(widthDp: Float, fontScale: Float): Boolean =
+    widthDp >= 420f * fontScale.coerceAtLeast(1f)
 
 @Composable
-private fun Field(value: String, change: (String) -> Unit, label: String, secret: Boolean = false) {
-    OutlinedTextField(value, change, label = { Text(label) }, singleLine = true,
-        visualTransformation = if (secret) PasswordVisualTransformation()
-        else androidx.compose.ui.text.input.VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth())
-}
-
-@Composable
-private fun CallDetails(state: IntercomState) {
-    Text("通話路由  ${state.route}")
-    Text("麥克風  ${state.microphone}")
-    if (state.mode == SessionMode.PROBE || state.mode?.rideRoom == true) Text("實際輸出  ${state.speaker}")
-    Text(state.effects)
-    if (state.muted) Text("麥克風已靜音")
-    state.microphoneLevel?.let { level ->
-        LinearProgressIndicator(progress = { level / 100f }, modifier = Modifier.fillMaxWidth())
-        Text("麥克風 RMS $level% · 累計取樣 ${state.sampledSeconds} 秒")
-    }
-    state.localDetails?.let { Text(it) }
-    state.signalingPath?.let { path ->
-        val label = when (path) {
-            "INTERNET" -> "網際網路"
-            "BLUETOOTH" -> "藍牙 Mesh"
-            "HYBRID" -> "藍牙＋網際網路"
-            "WIFI_DIRECT" -> "Wi-Fi Direct"
-            "HOTSPOT" -> "手機熱點"
-            else -> "區域網路"
+private fun RoomActions(
+    inRow: Boolean,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    if (inRow) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
         }
-        Text("${if (state.mode?.rideRoom == true) "語音路徑" else "訊號路徑"}  $label")
-    }
-    state.peers.forEach {
-        val connectionLabel = when (it.connection) {
-            "CONNECTED" -> "已連線"
-            "FAILED" -> "連線失敗"
-            "DISCONNECTED", "CLOSED" -> "已中斷"
-            else -> "連線中"
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
         }
-        Text("${it.id.take(6)} · $connectionLabel${it.path?.let { path -> " · $path" }.orEmpty()}")
-        Text("RTT ${it.roundTripMs.metric("ms")} · Jitter ${it.jitterMs.metric("ms")} · 遺失 ${it.lossPercent.metric("%")}",
-            style = MaterialTheme.typography.bodySmall)
     }
 }
-
-private fun Double?.metric(unit: String): String = this?.let {
-    String.format(Locale.getDefault(), "%.1f %s", it, unit)
-} ?: "—"

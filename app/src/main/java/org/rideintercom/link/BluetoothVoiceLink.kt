@@ -22,6 +22,7 @@ import org.json.JSONArray
 import org.rideintercom.DirectDevice
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -35,31 +36,65 @@ private val peerMeshUuid = UUID.fromString("66878543-a756-481c-a690-9932f21abea2
 private const val TAG_BYTES = 16
 
 @SuppressLint("MissingPermission")
-internal class RideBluetooth(context: Context, distributed: Boolean = false) {
+internal class RideBluetooth(
+    private val context: Context,
+    distributed: Boolean = false,
+    private val unpairedService: UUID? = null,
+) {
     private val serviceUuid = if (distributed) peerMeshUuid else rideServiceUuid
-    private val adapter: BluetoothAdapter? = if (
+    private fun hasPermission() =
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-    ) context.getSystemService(BluetoothManager::class.java)?.adapter else null
 
-    private fun active(): BluetoothAdapter? = adapter?.takeIf { it.isEnabled }
+    private fun adapter(): BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
-    fun bondedDevices(): List<DirectDevice> = active()?.bondedDevices.orEmpty().map {
+    private fun active(): BluetoothAdapter? = if (hasPermission()) adapter()?.takeIf { it.isEnabled } else null
+
+    fun unavailableReason(): String? = when {
+        !hasPermission() -> "請在 Android 的 App 權限中允許附近裝置。"
+        adapter() == null -> "此裝置無法使用藍牙通話。"
+        active() == null -> "請開啟藍牙。"
+        else -> null
+    }
+
+    private fun bonded() = active()?.bondedDevices.orEmpty()
+
+    fun bondedDevices(): List<DirectDevice> = bonded().map {
         DirectDevice(it.name ?: "已配對裝置", it.address)
     }.sortedBy { it.name }
 
-    fun bondedPhoneAddresses(): List<String> = active()?.bondedDevices.orEmpty()
-        .filter { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE }
-        .map { it.address }.sorted()
+    fun bondedPeerAddresses(): List<String> = bonded().filter {
+        mayBeBluetoothPeer(it.bluetoothClass?.majorDeviceClass)
+    }.map { it.address }.sorted()
 
-    fun listen(): BluetoothServerSocket = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
-        .listenUsingRfcommWithServiceRecord("Ride Intercom", serviceUuid)
+    fun listen(): BluetoothServerSocket {
+        val radio = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
+        return if (unpairedService == null) radio.listenUsingRfcommWithServiceRecord("Ride Intercom", serviceUuid)
+        else radio.listenUsingInsecureRfcommWithServiceRecord("Ride Intercom", unpairedService)
+    }
 
     fun socket(address: String): BluetoothSocket {
-        val device = active()?.bondedDevices?.firstOrNull { it.address == address }
+        val radio = checkNotNull(active()) { "藍牙未啟用或缺少附近裝置權限" }
+        if (unpairedService != null) {
+            val paired = radio.bondedDevices.firstOrNull { it.address == address }
+            if (paired != null) return paired.createRfcommSocketToServiceRecord(unpairedService)
+            return radio.getRemoteDevice(address).createInsecureRfcommSocketToServiceRecord(unpairedService)
+        }
+        val device = radio.bondedDevices.firstOrNull { it.address == address }
         return checkNotNull(device) { "請先在 Android 藍牙設定配對主機或中繼手機" }
             .createRfcommSocketToServiceRecord(serviceUuid)
     }
 }
+
+internal fun mayBeBluetoothPeer(majorClass: Int?): Boolean = when (majorClass) {
+    null, BluetoothClass.Device.Major.PHONE, BluetoothClass.Device.Major.COMPUTER,
+    BluetoothClass.Device.Major.MISC, BluetoothClass.Device.Major.UNCATEGORIZED -> true
+    else -> false
+}
+
+internal enum class BluetoothLinkFailure { CONNECT, ROOM_PROOF, HANDSHAKE }
+
+private class BluetoothDialFailed(cause: IOException) : IOException(cause)
+private class RoomProofRejected : IOException()
 
 @SuppressLint("MissingPermission")
 internal class BluetoothVoiceLink(
@@ -88,7 +123,7 @@ internal class BluetoothVoiceLink(
     }
     fun writeStalled(): Boolean {
         val started = writingSince
-        return started != 0L && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= 200L
+        return started != 0L && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= RADIO_STALL_MS
     }
 
     fun roster(riders: List<String>) { controls.trySend(encodeMeshRoster(riders)) }
@@ -98,7 +133,13 @@ internal class BluetoothVoiceLink(
         onPacket: (ByteArray) -> Unit,
         onRoster: (List<String>) -> Unit,
     ) = coroutineScope {
-        if (dialing) socket.connect()
+        if (dialing) {
+            try {
+                socket.connect()
+            } catch (failure: IOException) {
+                throw BluetoothDialFailed(failure)
+            }
+        }
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream)
         val local = newId()
@@ -113,8 +154,8 @@ internal class BluetoothVoiceLink(
         output.writeUTF(proof.seal(local, remote, hello).json().toString())
         output.flush()
         val response = SignalFrame.parse(JSONObject(input.readUTF()))
-        check(response?.sender == remote && response.recipient == local) { "房間邀請碼驗證失敗" }
-        val identity = checkNotNull(proof.open(response, local)) { "房間邀請碼驗證失敗" }
+        if (response?.sender != remote || response.recipient != local) throw RoomProofRejected()
+        val identity = proof.open(response, local) ?: throw RoomProofRejected()
         val remoteRider = identity.optString("rider")
         check(identity.optString("kind") == protocol && idPattern.matches(remoteRider) &&
             remoteRider != riderId && identity.optString("role") == (if (dialing) "parent" else "child"))
@@ -205,18 +246,24 @@ internal class BluetoothVoiceLink(
         ready: suspend (String, List<String>) -> Boolean,
         packet: (ByteArray) -> Unit,
         roster: (List<String>) -> Unit,
-        closed: () -> Unit,
+        closed: (BluetoothLinkFailure?) -> Unit,
     ) =
         scope.launch(Dispatchers.IO) {
+            var connected = false
+            var failure: BluetoothLinkFailure? = null
             try {
-                run(ready, packet, roster)
+                run({ rider, path -> ready(rider, path).also { connected = it } }, packet, roster)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // The caller handles both authentication failure and radio loss as a lost path.
+            } catch (error: Exception) {
+                if (!connected) failure = when (error) {
+                    is BluetoothDialFailed -> BluetoothLinkFailure.CONNECT
+                    is RoomProofRejected -> BluetoothLinkFailure.ROOM_PROOF
+                    else -> BluetoothLinkFailure.HANDSHAKE
+                }
             } finally {
                 close()
-                closed()
+                closed(failure)
             }
         }
 

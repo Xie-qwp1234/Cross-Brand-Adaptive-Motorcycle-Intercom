@@ -18,6 +18,7 @@ data class PeerQuality(
     val lossPercent: Double? = null,
     val receivedPackets: Long? = null,
     val path: String? = null,
+    val displayName: String? = null,
 )
 
 data class DirectDevice(val name: String, val address: String)
@@ -35,10 +36,13 @@ data class IntercomState(
     val muted: Boolean = false,
     val peers: List<PeerQuality> = emptyList(),
     val localDetails: String? = null,
+    val internetStatus: String? = null,
+    val bluetoothStatus: String? = null,
     val directDevices: List<DirectDevice> = emptyList(),
     val rideInternetAvailable: Boolean = false,
     val invitation: String? = null,
     val localPeerId: String? = null,
+    val displayName: String = "",
     val localPeerCount: Int = 0,
     val signalingPath: String? = null,
 )

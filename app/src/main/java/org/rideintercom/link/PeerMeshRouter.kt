@@ -17,16 +17,32 @@ internal data class MeshPacket(
     val presence: Boolean,
     val payload: ByteArray,
     val remainingMs: Int = PEER_MEDIA_BUDGET_MS,
+    val profile: Boolean = false,
 ) {
     val sequence: Int get() = ByteBuffer.wrap(payload).int
 
     fun afterQueue(elapsedMs: Long): MeshPacket? =
         if (elapsedMs >= remainingMs) null else copy(remainingMs = remainingMs - elapsedMs.coerceAtLeast(0).toInt())
 
-    fun wire(): ByteArray = ByteBuffer.allocate(PEER_MESH_PACKET_BYTES)
-        .put(origin.toByteArray(StandardCharsets.US_ASCII)).put(hops.toByte())
-        .put((if (presence) 1 else if (crossedInternet) 2 else 0).toByte())
-        .put(remainingMs.toByte()).put(payload).array()
+    fun wire(): ByteArray {
+        val flags = when {
+            profile -> if (crossedInternet) 4 else 3
+            presence -> 1
+            crossedInternet -> 2
+            else -> 0
+        }
+        return ByteBuffer.allocate(PEER_MESH_PACKET_BYTES)
+            .put(origin.toByteArray(StandardCharsets.US_ASCII)).put(hops.toByte())
+            .put(flags.toByte()).put(remainingMs.toByte()).put(payload).array()
+    }
+
+    fun profileName(): String? {
+        if (!profile) return null
+        val length = payload[Int.SIZE_BYTES].toInt() and 255
+        if (length > RIDER_NAME_MAX_BYTES || length > payload.size - Int.SIZE_BYTES - 1) return null
+        val encoded = ByteBuffer.wrap(payload, Int.SIZE_BYTES + 1, length)
+        return runCatching { normalizeRiderName(Charsets.UTF_8.newDecoder().decode(encoded).toString()) }.getOrNull()
+    }
 
     companion object {
         fun read(bytes: ByteArray): MeshPacket? {
@@ -35,10 +51,17 @@ internal data class MeshPacket(
             val hops = bytes[ORIGIN_BYTES].toInt()
             val flags = bytes[ORIGIN_BYTES + 1].toInt()
             val remaining = bytes[ORIGIN_BYTES + 2].toInt() and 255
-            if (!idPattern.matches(origin) || hops !in 1..PEER_MESH_HOPS || flags !in 0..2 ||
+            if (!idPattern.matches(origin) || hops !in 1..PEER_MESH_HOPS || flags !in 0..4 ||
                 remaining !in 1..PEER_MEDIA_BUDGET_MS) return null
-            return MeshPacket(origin, hops, flags == 2, flags == 1,
-                bytes.copyOfRange(MESH_HEADER_BYTES, bytes.size), remaining)
+            return MeshPacket(origin, hops, flags == 2 || flags == 4, flags == 1 || flags >= 3,
+                bytes.copyOfRange(MESH_HEADER_BYTES, bytes.size), remaining, profile = flags >= 3)
+        }
+
+        fun profile(origin: String, sequence: Int, name: String): MeshPacket {
+            val encoded = normalizeRiderName(name).toByteArray(Charsets.UTF_8)
+            val payload = ByteBuffer.allocate(RIDE_PACKET_BYTES)
+                .putInt(sequence).put(encoded.size.toByte()).put(encoded).array()
+            return MeshPacket(origin, PEER_MESH_HOPS, false, true, payload, profile = true)
         }
 
         fun presence(origin: String, sequence: Int) = MeshPacket(
@@ -52,17 +75,20 @@ internal data class MeshNeighbor(val link: String, val rider: String, val path: 
 internal data class MeshForward(val neighbor: MeshNeighbor, val packet: MeshPacket)
 
 /**
- * Every handset has the same forwarding rules. RFCOMM presence never crosses the internet.
+ * Every handset has the same forwarding rules. Radio topology beacons never cross the internet.
  * An Opus frame is decoded at its destination and is forwarded without re-encoding at a relay.
  */
 internal class PeerMeshRouter(private val self: String) {
     private class Origin(var seenAt: Long) {
         var presenceAt: Long? = null
         var radioVoiceAt: Long? = null
+        var name: String? = null
     }
 
     private class History {
         var presenceSequence: Int? = null
+        var profileSequence: Int? = null
+        var radioProfileSequence: Int? = null
         var radioSequence: Int? = null
         val voice = SerialWindow()
     }
@@ -72,6 +98,8 @@ internal class PeerMeshRouter(private val self: String) {
     val riders: Set<String> get() = origins.keys
     var duplicatesOrOld = 0L
         private set
+
+    fun riderName(rider: String): String? = origins[rider]?.name
 
     fun hasSeat(rider: String, neighbors: Collection<MeshNeighbor>): Boolean {
         val occupied = origins.keys + neighbors.map { it.rider }
@@ -93,7 +121,16 @@ internal class PeerMeshRouter(private val self: String) {
         val current = origins[packet.origin]
         val sequence = packet.sequence
         val freshRadio = !packet.crossedInternet && !packet.presence && serialNewer(sequence, history.radioSequence)
-        if (packet.presence) {
+        val name = packet.profileName()
+        if (packet.profile) {
+            if (name == null) return null
+            val fresh = serialNewer(sequence, history.profileSequence)
+            val firstRadioCopy = !packet.crossedInternet &&
+                serialNewer(sequence, history.radioProfileSequence)
+            if (!fresh && (sequence != history.profileSequence || !firstRadioCopy || current == null)) return null
+            history.profileSequence = sequence
+            if (firstRadioCopy) history.radioProfileSequence = sequence
+        } else if (packet.presence) {
             if (!serialNewer(sequence, history.presenceSequence)) return null
             history.presenceSequence = sequence
         } else {
@@ -109,7 +146,8 @@ internal class PeerMeshRouter(private val self: String) {
             }
         }
         val origin = origins.getOrPut(packet.origin) { Origin(now) }
-        if (packet.presence) origin.presenceAt = now
+        if (packet.presence && !packet.profile) origin.presenceAt = now
+        if (name != null) origin.name = name.ifBlank { null }
         if (freshRadio) origin.radioVoiceAt = now
         origin.seenAt = now
         if (packet.hops <= 1) return emptyList()
@@ -124,7 +162,8 @@ internal class PeerMeshRouter(private val self: String) {
     ): List<MeshForward> = neighbors.mapNotNull { neighbor ->
         if (neighbor.link == incoming || neighbor.rider == packet.origin) return@mapNotNull null
         if (neighbor.path == RidePath.BLUETOOTH) return@mapNotNull MeshForward(neighbor, packet)
-        if (packet.presence || packet.crossedInternet || radioReachable(neighbor.rider, now)) return@mapNotNull null
+        if (packet.crossedInternet || (packet.presence && !packet.profile) ||
+            (!packet.profile && radioReachable(neighbor.rider, now))) return@mapNotNull null
         MeshForward(neighbor, packet.copy(crossedInternet = true))
     }
 

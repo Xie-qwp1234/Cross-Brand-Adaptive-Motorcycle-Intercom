@@ -6,14 +6,17 @@ Android 12+ 的跨品牌機車對講原型。每位騎士使用自己手機支�
 
 [技術架構](ARCHITECTURE.md) · [開發與驗證狀態](PROJECT_STATE.md) · [實機驗證計畫](docs/TEST_PLAN.md) · [硬體相容性矩陣](docs/hardware-matrix.csv)
 
-## 騎行房間
+## 建立或加入房間
 
-1. 每支手機安裝 0.5.1 或更新版本。各自配對自己的安全帽耳機，並在 Android 藍牙設定預先配對要直接互連的附近手機。
-2. 每人選「無主機騎行 Mesh · 藍牙／網路」。任一人產生邀請碼並分享，同一房間的每支手機貼上相同邀請碼後按「開始通話」。App 會嘗試已配對的手機，也可以從清單指定藍牙鄰居。
-3. **附近的 B、C、D、E** 只要還有彼此相通的藍牙路徑，就能繼續離線交談。任何一人可結束 App 而不用轉移房主。
-4. **遠離的 A** 與附近任一支願意橋接的手機（如 B）填入相同的 `wss://網域/signal`，如有需要再填 STUN／TURN。A、B 均須可上網，C、D、E 可留空網路設定，繼續透過藍牙對講。若 B 的網路中斷，附近既有藍牙通話可繼續。若 D 也已設定相同端點且能上網，D 可提供另一條路徑接回 A。
+1. 兩台裝置開啟藍牙，允許「附近裝置」。各自要用安全帽耳機時，在 Android 藍牙設定配對自己的耳機。
+2. 一人點 **建立房間**，同意 Android 的暫時可見提示，再複製 22 碼邀請碼。另一人點 **加入房間** 並貼上同一份碼，App 會搜尋並嘗試連線。
+3. 可見時間到期後，房間內可點 **讓附近騎士找到我** 再開啟。房間內曾驗證的騎士斷線時會優先嘗試原位址重連。若免配對路徑在裝置上失敗，可在系統配對兩台後回到房間重試。
 
-固定主機的 0.4 房間仍可從下拉選單使用。無主機房間使用自己的藍牙與網路協定，參與者須選用同一種房間。0.5.1 的語音期限欄位需要所有無主機參與者一併升級。Cardo 和 Sena 耳機仍透過 Android 通話音訊接入。
+首頁與房間內都可編輯自己的顯示名稱，App 會記住設定。房間頁分別顯示「已進入房間 · 等待其他騎士」或「通話中」，並列出目前可連線的成員、顯示名稱及路徑。舊版或未設定名稱的成員會顯示為「騎士」加短識別碼。跨版本與跨路徑的實機顯示待測。
+
+舊的 66 碼邀請碼仍可在新版加入，並沿用已配對的藍牙流程。舊 App 要加入 22 碼房間需先更新。免配對連線待雙機實測。純藍牙預覽版適用於彼此在藍牙範圍內的裝置。
+
+房間維持無固定主機。各手機停留在相同房間即可，邀請碼產生者離開後，附近的藍牙群組仍可繼續。16 人通話與實地切換待測。
 
 ## 建置
 
@@ -26,38 +29,41 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 APK 由本機除錯金鑰簽署。網際網路中繼使用 Node.js 22+。
 
-## 音訊驗證與其他通訊模式
+## 開發規範
 
-先在 Android 藍牙設定中配對安全帽耳機，確認耳機可接聽通話。開始及設定群組時保持手機解鎖，並授予麥克風權限。藍牙權限有助辨識耳機，通知權限讓鎖屏時可由通知結束通話。
+介面支援依可用寬度與系統字體調整操作排列。小視窗或大字體使用直排，較寬視窗並排操作，內文限制最大寬度並可捲動。實機顯示與輸入法驗證仍待測。
 
-| 模式 | 操作 |
-| --- | --- |
-| 耳機音訊驗證 | 選擇「耳機音訊驗證」後開始。對安全帽麥克風說話以觀察 RMS 和實際輸入。按「播放測試音」並確認聲音來自耳機。 |
-| 網際網路 | 一人產生房間邀請碼，其他人貼上同一個邀請碼。各手機填入同一個 `wss://網域/signal`，並按網路需求設定 STUN / TURN。 |
-| 同車手機熱點 | 主機選擇「建立手機熱點」並產生邀請碼。加入者用 Android Wi-Fi 設定連上主機顯示的 SSID，再選「加入離線房間」。以該 Wi-Fi 的閘道 IPv4 填入 `ws://閘道IP:8765`。 |
-| 同車 Wi-Fi Direct | 主機選擇「建立 Wi-Fi Direct 群組」並產生邀請碼。加入者用相同邀請碼選「加入 Wi-Fi Direct 群組」，點選主機裝置，再處理 Android 的配對提示。Android 12 須允許精確位置，部分手機也要求開啟位置服務。 |
-
-兩種離線模式可選填網際網路備援。同一房間想切往網際網路的手機須事先填入相同的訊號端點，並有可用的網際網路；經過 NAT 的手機可能需要 TURN。邀請碼等同房間的共享金鑰，請在參與者之間私下傳遞。Android 會顯示服務通知，App 也提供結束與靜音控制。
-
-## 網際網路訊號中繼
+每次提交前執行 Android 建置、Lint 與 JVM 測試，並檢查訊號中繼的格式、語法和測試。
 
 ```sh
-cd signaling
-npm ci
-npm test
-npm start
+./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+npm --prefix signaling ci
+npm --prefix signaling run format
+npm --prefix signaling run check
+git diff --cached --check
 ```
 
-中繼在 `127.0.0.1:8765` 提供 `/signal` WebSocket 與 `/health`。跨網路連線時，在既有伺服器或託管服務的 HTTPS 反向代理上轉接 WebSocket。代理須提供可信任的 TLS 憑證。以下為 Caddy 設定範例。
+Git 中的文字檔統一用 LF。Windows Gradle 啟動器 checkout 時使用 CRLF。CI 檢查 Git 中的換行和 Node 格式。Dependabot 依 [.github/dependabot.yml](.github/dependabot.yml) 每週檢查 Gradle、npm、GitHub Actions、Docker 及 Docker Compose。該設定進入預設分支後生效。
 
-```caddyfile
-voice.example.org {
-    reverse_proxy /signal 127.0.0.1:8765
-    reverse_proxy /health 127.0.0.1:8765
-}
+GitHub 擁有人可在 [Rulesets 設定](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom/settings/rules) 匯入 [main 保護規則](.github/rulesets/protect-main.json)，要求透過 PR 更新並通過 Android 與 Node 檢查，同時保護分支免於強制推送和刪除。
+
+## 營運服務
+
+正式版由營運者部署一套服務，再以該 WSS 端點建置 App。TURN 短效憑證由伺服器提供。部署、憑證、埠及發行設定見 [營運服務手冊](signaling/deploy/README.md)。Repository 目前提供服務部署設定，尚未指定公開營運網址。沒有端點的除錯版可測試藍牙房間。
+
+## GitHub 發佈
+
+[GitHub Releases](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom/releases) 提供 Android APK。除錯版在桌面顯示為「騎行對講（預覽）」，使用獨立的 Android 套件識別碼，可與先前使用原識別碼的舊版並存，並各自保存設定。GitHub 上的 APK 請從 Release 的 Assets 下載。Android 12+ 的純藍牙預覽版可測試房間功能。
+
+Android 只允許以相同簽章覆蓋安裝同識別碼的 App。目前 GitHub 預覽版使用 CI 的除錯簽章。建立固定簽章前，個別預覽版之間可能需要重新安裝。
+
+版本標籤會觸發 GitHub Actions 測試並建置 Linux x86-64 訊號中繼映像。容器通過健康檢查後，工作流程會將相同版本推到 [GitHub Packages](https://github.com/Xie-qwp1234?tab=packages)。預覽版使用獨立的版本標籤。
+
+```sh
+docker pull ghcr.io/xie-qwp1234/cross-brand-adaptive-motorcycle-intercom-signaling:v0.6.0-preview.2
 ```
 
-各手機使用相同伺服器與房間邀請碼。訊號伺服器轉送加密的連線資訊；WebRTC 另外透過 ICE 選擇直連或 TURN。請使用支援 16 人騎行房間設定的 WSS 訊號中繼（隨 0.3.0 起提供）。無主機模式沿用此中繼，使用獨立的訊號房間。可填 `stun:your-stun.example.org:3478` 和 `turns:your-turn.example.org:5349?transport=tcp`，使用部署服務核發的短效 TURN 帳密。Repository 包含訊號程式與測試，實際跨網路服務需要可連線的 WSS 和 TURN 部署。
+私有套件需要具備讀取權限的 GHCR 登入。營運服務還需要依部署手冊設定 Caddy、coturn、公開 DNS 與 TURN 共享密鑰。發佈容器映像不會啟動公開服務。
 
 ## 實測入口
 

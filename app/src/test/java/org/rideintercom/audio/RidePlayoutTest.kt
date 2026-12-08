@@ -63,4 +63,17 @@ class RidePlayoutTest {
         assertNotNull(playout.render(180))
         assertEquals(1L, playout.metrics().late)
     }
+
+    @Test fun afterOverflowPlaysOldestRetainedFrameInsteadOfConcealingDiscardedFrames() {
+        val frames = encoded(*(10..16).toList().toIntArray())
+        val playout = RidePlayout()
+        playout.offer("rider", frames.getValue(10), 0)
+        assertNotNull(playout.render(40))
+        for (sequence in 11..16) playout.offer("rider", frames.getValue(sequence), 50)
+        val reference = RidePlayout()
+        reference.offer("rider", frames.getValue(12), 0)
+        assertArrayEquals(reference.render(60), playout.render(60))
+        assertEquals(1L, playout.metrics().dropped)
+        assertEquals(0L, playout.metrics().concealed)
+    }
 }

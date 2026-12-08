@@ -1,0 +1,9 @@
+{$RIDE_PUBLIC_HOST} {
+	@relay path /health /signal
+	handle @relay {
+		reverse_proxy relay:8765
+	}
+	handle {
+		respond 404
+	}
+}

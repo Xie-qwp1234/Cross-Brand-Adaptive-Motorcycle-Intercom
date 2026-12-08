@@ -11,6 +11,34 @@ import org.junit.Test
 import org.rideintercom.PeerQuality
 
 class RoomProtocolTest {
+    @Test fun compactInvitationHas22CharactersAndStableIndependentDerivations() {
+        val generated = Invitation.create()
+        assertEquals(22, generated.code().length)
+        assertEquals(generated.code(), Invitation.parse("  ${generated.code()}  ").code())
+
+        val compact = Invitation.parse("AAECAwQFBgcICQoLDA0ODw")
+        assertEquals("Ux_md2_qnlodS4CDZVaR_Q", compact.room)
+        assertEquals("62be2fc8-da90-2b2c-0bcb-97d398434522", compact.unpairedService.toString())
+        assertNotEquals(compact.unpairedService, generated.unpairedService)
+        assertThrows(IllegalArgumentException::class.java) { Invitation.parse("AAECAwQFBgcICQoLDA0ODx") }
+    }
+
+    @Test fun legacyCodesKeepTheirOriginalRoomAndEncryption() {
+        val room = "AAECAwQFBgcICQoLDA0ODw"
+        val secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        val code = "$room.$secret"
+        val invitation = Invitation.parse(code)
+        assertEquals(66, invitation.code().length)
+        assertEquals(code, invitation.code())
+        assertEquals(room, invitation.room)
+        assertNull(invitation.unpairedService)
+        val from = newId()
+        val to = newId()
+        val previous = RoomCipher(room, java.util.Base64.getUrlDecoder().decode(secret))
+        val frame = previous.seal(from, to, JSONObject().put("kind", "hello"))
+        assertEquals("hello", invitation.cipher().open(frame, to)?.optString("kind"))
+    }
+
     @Test fun roomKeyProtectsPayloadAndRoutingAndRejectsReplays() {
         val invitation = Invitation.create()
         val sender = invitation.cipher()
