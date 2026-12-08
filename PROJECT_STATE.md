@@ -2,6 +2,11 @@
 
 更新日期為 2026-12-07（Asia/Taipei）。工作區起始時無有效 Git checkout。現已將工作區的 `origin` 設為 GitHub 專案，並保留該專案的初始提交。 [GitHub Repository](https://github.com/Xie-qwp1234/Cross-Brand-Adaptive-Motorcycle-Intercom)
 
+## 加入房間後的藍牙連線
+
+- 使用者畫面顯示兩台各自進房且無對方成員。畫面不足以判定是否已互相配對或射頻連線失敗。
+- 純藍牙預覽版仍須 Android 系統配對。房間內新增配對設定入口、已配對裝置選擇和連線失敗提示，候選允許平板或未分類裝置，採公平重試並允許藍牙重開後恢復接聽。待雙機實測。
+
 ## Android 預覽版安裝
 
 - 除錯版使用 `org.rideintercom.preview`，啟動器標示「騎行對講（預覽）」。舊 APK 使用 `org.rideintercom`，兩者各自保存設定。

@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,8 +207,7 @@ class MainActivity : ComponentActivity() {
                     }
                     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     TextButton(onClick = {
-                        runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                            .onFailure { message = "請從 Android 設定配對耳機與手機" }
+                        if (!openBluetoothSettings()) message = "請從 Android 設定配對耳機與手機"
                     }) {
                         Text("配對耳機與附近手機")
                     }
@@ -218,6 +218,31 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ActiveRoom(state: IntercomState, actionsInRow: Boolean, editName: () -> Unit) {
+        var selectPeer by rememberSaveable { mutableStateOf(false) }
+        var settingsError by remember { mutableStateOf(false) }
+        LaunchedEffect(state.signalingPath) {
+            if (state.signalingPath == "BLUETOOTH" || state.signalingPath == "HYBRID") selectPeer = false
+        }
+        if (selectPeer) {
+            AlertDialog(
+                onDismissRequest = { selectPeer = false },
+                title = { Text("選擇另一台手機或平板") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        state.directDevices.forEach { device ->
+                            TextButton(onClick = {
+                                val intent = Intent(this@MainActivity, IntercomService::class.java)
+                                    .setAction(IntercomService.DIRECT_PEER).putExtra("address", device.address)
+                                startService(intent)
+                                selectPeer = false
+                            }) { Text(device.name) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { selectPeer = false }) { Text("關閉") } },
+            )
+        }
+
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(state.message, color = MaterialTheme.colorScheme.primary,
@@ -230,10 +255,32 @@ class MainActivity : ComponentActivity() {
                 }
                 Text("目前連線 · $path")
                 Text("通話音訊 · ${state.route}")
+                if (BuildConfig.HOSTED_SIGNAL_URL.isBlank()) {
+                    Text("此預覽版會透過已配對的手機或平板通話。", style = MaterialTheme.typography.bodySmall)
+                }
                 if (state.signalingPath != "INTERNET" && state.signalingPath != "HYBRID") {
                     state.internetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
+        }
+        state.bluetoothStatus?.let { status ->
+            Text(status, style = MaterialTheme.typography.bodyMedium)
+            val settingsButton: @Composable (Modifier) -> Unit = { modifier ->
+                OutlinedButton(onClick = {
+                    settingsError = !openBluetoothSettings()
+                }, modifier = modifier) { Text("開啟藍牙設定") }
+            }
+            if (state.directDevices.isEmpty()) settingsButton(Modifier.fillMaxWidth())
+            else RoomActions(
+                inRow = actionsInRow,
+                first = settingsButton,
+                second = { modifier ->
+                    OutlinedButton(onClick = { selectPeer = true }, modifier = modifier) {
+                        Text("選擇已配對裝置")
+                    }
+                },
+            )
+            if (settingsError) Text("請從 Android 設定開啟藍牙。", color = MaterialTheme.colorScheme.error)
         }
         state.invitation?.let { code ->
             OutlinedButton(onClick = { copyInvitation(code) }) { Text("複製邀請碼") }
@@ -266,6 +313,9 @@ class MainActivity : ComponentActivity() {
         }
         if (BuildConfig.DEBUG) state.localDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
+
+    private fun openBluetoothSettings(): Boolean =
+        runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }.isSuccess
 
     private fun copyInvitation(code: String) {
         val clip = ClipData.newPlainText("騎行對講房間邀請碼", code)

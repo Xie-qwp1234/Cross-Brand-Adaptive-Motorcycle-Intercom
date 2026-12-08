@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.os.SystemClock
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,6 @@ internal class PeerRideSession(
     override var muted = false
 
     override fun start() {
-        SessionStatus.update { it.copy(directDevices = bondedDevices()) }
         listen()
         if (network != null) selectInternet()
         audio.start()
@@ -126,26 +126,26 @@ internal class PeerRideSession(
             }
         }
         jobs += scope.launch(Dispatchers.IO) {
-            try {
-                bluetooth.listen().use { server ->
-                    synchronized(listenLock) {
-                        if (closed) return@launch
-                        listener = server
+            while (isActive) {
+                try {
+                    bluetooth.listen().use { server ->
+                        synchronized(listenLock) {
+                            if (closed) return@launch
+                            listener = server
+                        }
+                        while (isActive) {
+                            val socket = server.accept()
+                            if (listenedSockets.trySend(socket).isFailure) socket.close()
+                        }
                     }
-                    while (isActive) {
-                        val socket = server.accept()
-                        if (listenedSockets.trySend(socket).isFailure) socket.close()
-                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Bluetooth settings can change while a room is active.
+                } finally {
+                    synchronized(listenLock) { listener = null }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                scope.launch {
-                    if (!closed) {
-                        radioNote = "藍牙接聽不可用。請檢查藍牙與附近裝置權限。"
-                        publish(SystemClock.elapsedRealtime())
-                    }
-                }
+                delay(3_000)
             }
         }
     }
@@ -154,13 +154,20 @@ internal class PeerRideSession(
 
     override fun selectBluetooth(address: String) {
         if (closed || bondedDevices().none { it.address == address }) return
+        val pending = radios.entries.firstOrNull { (id, radio) -> id !in neighbors && radio.dialing }
+        if (pending?.value?.address == address) return
+        pending?.let { dropRadio(it.key) }
         dial(address)
+        publish(SystemClock.elapsedRealtime())
     }
 
     private fun dial(address: String) {
         if (radios.size >= MAX_RIDE_BLUETOOTH_GUESTS || radios.values.any { it.address == address }) return
         retryAt[address] = SystemClock.elapsedRealtime() + 8_000
-        val socket = runCatching { bluetooth.socket(address) }.getOrNull() ?: return
+        val socket = runCatching { bluetooth.socket(address) }.getOrElse {
+            radioNote = "無法開始藍牙連線。請確認另一台裝置仍已配對。"
+            return
+        }
         attach(socket, dialing = true)
     }
 
@@ -192,8 +199,14 @@ internal class PeerRideSession(
             }
         }, packet = { bytes ->
             ingress.offer(Incoming(id, bytes))
-        }, roster = {}, closed = {
+        }, roster = {}, closed = { failure ->
             scope.launch {
+                if (radios[id] !== radio) return@launch
+                if (failure != null) radioNote = when (failure) {
+                    BluetoothLinkFailure.CONNECT -> "無法連上已配對裝置。請確認兩台都開著騎行對講、且彼此在藍牙範圍內。"
+                    BluetoothLinkFailure.ROOM_PROOF -> "無法驗證房間。請由一台重新複製邀請碼，另一台貼上同一份代碼加入。"
+                    BluetoothLinkFailure.HANDSHAKE -> "藍牙連線未完成。請確認兩台已進入同一房間。"
+                }
                 dropRadio(id)
                 publish(SystemClock.elapsedRealtime())
             }
@@ -206,7 +219,7 @@ internal class PeerRideSession(
         retiredRadioDrops += radio.media.queueDrops.get()
         retiredRadioLate += radio.media.lateDrops.get()
         retiredSlowWrites += radio.media.slowWrites.get()
-        retryAt[radio.address] = SystemClock.elapsedRealtime() + 3_000
+        retryAt[radio.address] = SystemClock.elapsedRealtime() + Random.nextLong(3_000, 6_001)
         radio.media.close()
     }
 
@@ -270,6 +283,9 @@ internal class PeerRideSession(
         val expired = radios.filter { (id, radio) ->
             now - radio.lastPacket > if (id in neighbors) 5_000 else 8_000
         }.keys.toList()
+        if (expired.any { it !in neighbors }) {
+            radioNote = "藍牙連線逾時。請確認兩台都在同一房間，並靠近後重試。"
+        }
         expired.forEach(::dropRadio)
         router.expire(now)
         received.keys.retainAll(router.riders)
@@ -281,11 +297,10 @@ internal class PeerRideSession(
         dispatch(router.originate(MeshPacket.profile(self, sequence, name), neighbors.values, now))
         if (radios.size < MAX_RIDE_BLUETOOTH_GUESTS && radios.keys.all { it in neighbors }) {
             val busy = radios.values.map { it.address }.toSet()
-            val candidates = runCatching { bluetooth.bondedPhoneAddresses() }.getOrDefault(emptyList())
-                .filter { it !in busy && (retryAt[it] ?: 0L) <= now }
-            val next = candidates.firstOrNull { address ->
-                addressHints[address]?.let { router.radioReachable(it, now) } != true
-            } ?: candidates.firstOrNull()
+            val addresses = runCatching { bluetooth.bondedPeerAddresses() }.getOrDefault(emptyList())
+            val next = nextBluetoothCandidate(addresses, busy, retryAt, now) { address ->
+                addressHints[address]?.let { router.radioReachable(it, now) } == true
+            }
             if (next != null) dial(next)
         }
         publish(now)
@@ -344,12 +359,23 @@ internal class PeerRideSession(
         val riders = (neighbors.values.map { it.rider } + router.riders).distinct()
         val radio = neighbors.values.any { it.path == RidePath.BLUETOOTH }
         val online = neighbors.values.any { it.path == RidePath.INTERNET }
+        val paired = bondedDevices()
+        val unavailable = runCatching { bluetooth.unavailableReason() }.getOrNull()
+        val bluetoothStatus = when {
+            radio -> null
+            unavailable != null -> unavailable
+            radios.isNotEmpty() -> "正在建立藍牙連線，請讓兩台裝置保持在房間內。"
+            radioNote != null -> radioNote
+            paired.isEmpty() -> "尚未配對裝置。請到 Android 藍牙設定，讓兩台手機或平板互相配對。"
+            !synchronized(listenLock) { listener != null } -> "藍牙接聽暫時不可用，正在重試。"
+            else -> "確認兩台裝置已互相配對，然後在其中一台選擇對方。"
+        }
         SessionStatus.update { state ->
             state.copy(
                 message = if (riders.isEmpty()) "已進入房間 · 等待其他騎士" else "通話中 · ${riders.size + 1} 人",
-                directDevices = bondedDevices(), localPeerCount = riders.size,
-                internetStatus = internetNote,
-                localDetails = listOfNotNull(radioNote, mediaDiagnostics()).joinToString("\n").ifBlank { null },
+                directDevices = paired, localPeerCount = riders.size,
+                internetStatus = internetNote, bluetoothStatus = bluetoothStatus,
+                localDetails = mediaDiagnostics(),
                 signalingPath = when {
                     radio && online -> "HYBRID"
                     radio -> "BLUETOOTH"
@@ -381,3 +407,14 @@ internal class PeerRideSession(
         ingress.cancel()
     }
 }
+
+internal fun nextBluetoothCandidate(
+    addresses: List<String>,
+    busy: Set<String>,
+    retryAt: Map<String, Long>,
+    now: Long,
+    reachable: (String) -> Boolean,
+): String? = addresses.asSequence()
+    .filter { it !in busy && (retryAt[it] ?: 0L) <= now }
+    .sortedWith(compareBy({ reachable(it) }, { retryAt[it] ?: 0L }))
+    .firstOrNull()
